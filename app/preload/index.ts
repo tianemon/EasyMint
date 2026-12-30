@@ -459,6 +459,13 @@ const desktopApi = {
     set: (sessionId: string, pins: Array<{ id: string; content: string; title: string; x: number; y: number; width?: number; height?: number; colorIdx?: number; minimized?: boolean; edge?: "left" | "right"; createdAt: number }>) => ipcRenderer.invoke("pin:set", { sessionId, pins }),
   },
   win: {
+    runWorkspaceCommand: (id: import("../shared/workspace-menu").WorkspaceCommandId) =>
+      ipcRenderer.invoke("win:workspace-command", id) as Promise<void>,
+    onShowAbout: (callback: (checkUpdates: boolean) => void) => {
+      const listener = (_event: unknown, checkUpdates: boolean) => callback(checkUpdates);
+      ipcRenderer.on("win:show-about", listener);
+      return () => ipcRenderer.removeListener("win:show-about", listener);
+    },
     onInputEditMenu: (fn:(menu:import("../shared/input-edit-menu").InputEditMenuRequest)=>void)=>{
       const listener=(_event:unknown,request:import("../shared/input-edit-menu").InputEditMenuRequest)=>fn(request);
       ipcRenderer.on("win:input-edit-menu",listener);

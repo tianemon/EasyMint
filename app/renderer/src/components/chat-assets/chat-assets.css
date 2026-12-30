@@ -467,16 +467,22 @@
   pointer-events: none;
 }
 .chat-corner-actions {
+  --chat-action-size: 32px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
 }
+/* This stack lives in the message viewport, immediately below the fixed header.
+   Align the first button's centre with the title, keeping the others vertical. */
+.project-chat-area .chat-corner-actions {
+  top: calc((var(--chat-header-height) + var(--chat-action-size)) / -2);
+}
 .chat-corner-action {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: var(--chat-action-size, 32px);
+  height: var(--chat-action-size, 32px);
   padding: 0;
   border: 0;
   border-radius: var(--radius-lg);
@@ -604,10 +610,10 @@
   position: relative;
 }
 .shell-v3:has(> .em-asset-panel) .main-area {
-  --chat-base-inset: var(--s6);
+  --chat-min-inset: var(--s6);
 }
 .shell-v3:has(> .em-asset-panel[data-compact-chat]) .main-area {
-  --chat-base-inset: var(--s3);
+  --chat-min-inset: var(--s3);
 }
 .shell-v3:has(> .em-asset-panel) [data-chat-active] .input-card {
   anchor-name: --asset-composer;
@@ -615,17 +621,12 @@
 .em-asset-panel[data-overlay] {
   position: absolute;
   inset-inline-end: 0;
-  top: 36px;
+  top: calc(var(--workspace-caption-height, 0px) + 36px);
   bottom: anchor(--asset-composer top, 0px);
   margin-bottom: var(--s2);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   z-index: calc(var(--z-index-float) + 1);
-}
-@media (max-width: 1120px) {
-  .shell-v3:has(> .em-asset-panel) {
-    --em-workspace-rail: clamp(180px, 22vw, 246px);
-  }
 }
 .shell-v3:has(> .em-asset-panel) .chat-corner-actions {
   right: 6px;

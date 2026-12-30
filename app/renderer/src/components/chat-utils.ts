@@ -201,7 +201,9 @@ export async function readChatAttachmentImage(path: string): Promise<string | nu
 }
 
 export async function mapChatHistory(rows: Parameters<typeof mapSessionMessages>[0]): Promise<ChatMessage[]> {
-  const messages = mapSessionMessages(rows);
+  // Pi stores compaction summaries for model continuity. They are not chat turns.
+  const messages = mapSessionMessages(rows).filter(message =>
+    message.customType !== "system_message" || message.details?.kind !== "summary");
   const images = messages.flatMap(message => message.attaches ?? []).filter(item => item.kind === "image" && item.path);
   await Promise.all(images.map(async image => {
     const original = await readChatAttachmentImage(image.path);

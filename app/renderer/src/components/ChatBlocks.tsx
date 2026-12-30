@@ -4,6 +4,7 @@ import { assetRef } from "@shared/chat-assets";
 import { ReplyAssetLinks } from "./chat-assets/asset-context";
 import { InlineAsset, ReplyPage } from "./chat-assets/InlineAsset";
 import { renderChatMarkdown } from "../lib/chat-markdown";
+import { advancePresentedText, motionFrames, prefersReducedMotion } from "../lib/chat-presentation-motion";
 import { toolResultText } from "../lib/tool-result-text";
 import { diffBody, protectionRule, toolPresentation, type ToolPresentation } from "@shared/tool-presentation";
 import { appText } from "../lib/i18n";
@@ -453,40 +454,53 @@ function buildStreamDisp(text: string, cache: StreamCache | null, prefix: string
 /** 流式尾块:rAF 帧合并(高频内容帧只在下一帧提交一次渲染)+ 已渲染前缀冻结 */
 function StreamingMarkdown({ text, prefix, tail }: { text: string; prefix: string; tail?: boolean }): JSX.Element {
   const cacheRef = useRef<StreamCache | null>(null);
+  // A virtualized remount is not a brand-new response: its existing prefix must
+  // remain visible immediately. Only later incoming text is buffered.
   const [disp, setDisp] = useState<StreamDisp>(() => {
-    const built = buildStreamDisp(text, null, prefix, tail);
+    const built = buildStreamDisp(text, null, prefix, tail && !prefersReducedMotion());
     cacheRef.current = built.cache;
     return built.disp;
   });
   const dispRef = useRef(disp);
-  const latestRef = useRef(text);
-  latestRef.current = text;
-  const rafRef = useRef(0);
-  const pendingRef = useRef(false);
-  // tail 参与"要不要重渲染"的判断:它单独变化(尾块易主)时 text 未必变，
-  // 但末尾渐隐必须跟着搬走——否则渐隐会留在上一块已完成的内容上
-  const tailRef = useRef(tail);
-
-  // 内容增长 → 合并到下一帧统一提交(同帧内多次增长只 parse 一次;rAF 延迟 ≤1 帧不可感知)
+  const latestRef = useRef({text, prefix, tail});
+  latestRef.current = {text, prefix, tail};
+  const cancelRef = useRef<(() => void) | undefined>(undefined);
+  const renderedTail = useRef(tail && !prefersReducedMotion());
+  const commit = (visible: string, fade: boolean, currentPrefix: string) => {
+    const built = buildStreamDisp(visible, cacheRef.current, currentPrefix, fade);
+    cacheRef.current = built.cache;
+    dispRef.current = built.disp;
+    renderedTail.current = fade;
+    setDisp(built.disp);
+  };
   useEffect(() => {
-    if (pendingRef.current) return;
-    if (dispRef.current.text === latestRef.current && tailRef.current === tail) return;
-    pendingRef.current = true;
-    rafRef.current = requestAnimationFrame(() => {
-      pendingRef.current = false;
+    const fade = !!tail && !prefersReducedMotion();
+    // Completed segments, corrections, and accessibility reduce-motion do not
+    // queue; a completed/aborted response also switches to StaticMarkdown.
+    if (!fade || !text.startsWith(dispRef.current.text)) {
+      cancelRef.current?.(); cancelRef.current = undefined;
+      if (dispRef.current.text !== text || renderedTail.current !== fade) {
+        commit(text, fade, prefix);
+      }
+      return;
+    }
+    if (dispRef.current.text === text || cancelRef.current) return;
+    cancelRef.current = motionFrames.add(dt => {
       const target = latestRef.current;
-      if (target === dispRef.current.text && tailRef.current === tail) return;
-      tailRef.current = tail;
-      // text 未变时 cache 会命中:已冻结前缀原样复用,只重算尾部(渐隐跟着搬走)
-      const built = buildStreamDisp(target, cacheRef.current, prefix, tail);
-      cacheRef.current = built.cache;
-      dispRef.current = built.disp;
-      setDisp(built.disp);
+      const fade = !!target.tail && !prefersReducedMotion();
+      if (!fade) {
+        commit(target.text, false, target.prefix);
+        cancelRef.current = undefined;
+        return false;
+      }
+      const visible = advancePresentedText(dispRef.current.text, target.text, dt);
+      if (visible !== dispRef.current.text) commit(visible, true, target.prefix);
+      if (visible !== target.text) return true;
+      cancelRef.current = undefined;
+      return false;
     });
   }, [text, prefix, tail]);
-  // 卸载清理:虚拟列表行回收/流式结束时取消挂起 rAF(防泄漏/卸载后 setState)
-  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
-
+  useEffect(() => () => { cancelRef.current?.(); cancelRef.current = undefined; }, []);
   return <>{disp.els}</>;
 }
 
@@ -502,7 +516,7 @@ const StaticMarkdown = memo(function StaticMarkdown({ text, prefix, origin }: { 
 export function TextBlockView({ block, streaming, tail }: { block: TextBlock; streaming?: boolean; tail?: boolean }): JSX.Element {
   const prefix = block.keyPrefix || "md";
   return (
-    <div className={MARKDOWN_PROSE_CLASS}>
+    <div className={MARKDOWN_PROSE_CLASS + (streaming && tail && !block.pageOrigin ? " stream-text-presentation" : "")}>
       {streaming && !block.pageOrigin
         ? <StreamingMarkdown text={block.text} prefix={prefix} tail={tail} />
         : <StaticMarkdown text={block.text} prefix={prefix} origin={block.pageOrigin} />}

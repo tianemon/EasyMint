@@ -1,4 +1,5 @@
 import { miBoLinkText } from "../lib/mibo-connection-status";
+import { BottomFollower, SentEntrance, updateComposerFade } from "../lib/chat-presentation-motion";
 import { ArrowDown, ChevronLeft, CornerDownLeft, Plus, Settings, Square, X } from "lucide-react";
 import {MiBoReplyReaction} from "./MiBoReplyReaction";
 import {ComposerActivityGlow} from "./ComposerActivityGlow";
@@ -56,6 +57,8 @@ export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string
   const {prefs:avatarPrefs}=useMiBoChatAvatar();
   const desktop=useDesktopCompanion();
   const portrait=resolveChatPortrait(avatarPrefs,desktop,profile?.style);
+  // 彩色预设的 540 × 392 取景框有上下留白，补足到与方形头像相近的可见高度。
+  const colorPortrait = portrait.kind === "preset" || (portrait.kind === "appearance" && !portrait.vector);
   const launcher = useRef<HTMLButtonElement>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuData | null>(null);
   const report = (error: unknown) => toast(appText(error instanceof Error ? error.message : String(error)));
@@ -136,7 +139,7 @@ export function MintBotLauncher({ sessionId,active=false }: { sessionId?: string
         onKeyDown={onContextKey}
       >
         <span className="sb-action-icon" aria-hidden="true">
-          <MiBoChatPortrait portrait={portrait} size={24}/>
+          <MiBoChatPortrait portrait={portrait} size={colorPortrait ? 30 : 24} />
         </span>
         <span className="sb-action-label">{name}</span>
         {unread > 0 && <span className="mintbot-unread" aria-hidden="true">{unreadLabel}</span>}
@@ -214,8 +217,9 @@ function SentAttachments({ messageRef, imageCount, fileNames, reaction, onPrevie
   </SentChatAttachments>;
 }
 
-const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text, reaction, userReaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview, quote, onQuote, onJump, onPin, onUserReaction, pinned, readReceipt, live = true }: MintBotMessage & {
+const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text, requestId, entrance, reaction, userReaction, attachments, attachedFileNames, imageCount=0, messageRef, issue, files, noticeId, replyTopic, profile, onChooseStyle, onReply, onOpenTopic, onPreview, quote, onQuote, onJump, onPin, onUserReaction, pinned, readReceipt, live = true }: MintBotMessage & {
   throwTo?:{instanceId:string;generation:string};
+  entrance?: (node: HTMLElement | null, id: string) => void;
   portrait: ChatPortrait; messageRef: string; profile?: MintBotProfile; onChooseStyle: () => void; onReply?:(id:string,text:string)=>void; live?: boolean;
   onOpenTopic?:(id:string)=>void; onPreview:(src:string)=>void;
   onQuote?:(role:"assistant"|"user",ref:string,text:string)=>void; onJump?:(ref:string)=>void;
@@ -252,11 +256,11 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
   const quotedAction=onQuote && <button type="button" className="mintbot-quote-action" data-em-tooltip={uiText("mibo.replyToMessage")} aria-label={uiText("mibo.replyToMessage")}
     onClick={()=>onQuote(role,messageRef,text||attachments||attachedFileNames?.join("、")||deliveredFiles?.map(f=>f.path.split(/[/\\]/).at(-1)).join("、")||(imageCount?uiText("mibo.quoteImage"):uiText("mibo.quoteAttachment")))}>
     <CornerDownLeft size={15} strokeWidth={1.6} aria-hidden="true" /></button>;
-  const origin=platform && <small className="text-xs text-text-muted">{uiText(platform==="qq"?"mintbot.connections.qq":"mintbot.connections.weixinBadge")}</small>;
+  const origin=platform && <small className="text-[length:var(--text-caption)] text-text-muted">{uiText(platform==="qq"?"mintbot.connections.qq":"mintbot.connections.weixinBadge")}</small>;
   if (role === "user") {
     const fileNames=attachedFileNames ?? (!imageCount && attachments ? [attachments] : []);
     const showBubble=!!(text || issue);
-    return <div className="mintbot-user-row" data-message-ref={messageRef} tabIndex={onQuote?0:undefined}>
+    return <div className="mintbot-user-row" ref={node => { if (requestId) entrance?.(node, requestId); }} data-message-ref={messageRef} tabIndex={onQuote?0:undefined}>
       {origin}
       {quote && <button type="button" className="mintbot-quote-source" disabled={!onJump} data-em-tooltip={uiText("mibo.pinOriginal")}
         onClick={()=>onJump?.(quote.ref)}><strong>{quote.role==="assistant"?profile?.name??"MiBo":uiText("mibo.quoteUser")}</strong> {plainMarkdownPreview(quote.text)}</button>}
@@ -265,7 +269,7 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
       {(imageCount>0 || fileNames.length>0) && <SentAttachments messageRef={messageRef}
         imageCount={imageCount} fileNames={fileNames} reaction={showBubble ? undefined : reaction} onPreview={onPreview} available={live} />}
       {showBubble && (
-        <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
+        <div className="msg-bubble-user min-w-0">
           {quotedAction}{pluginAction}
           {reaction && <MessageReaction emoji={reaction}/>}
           {text && <MessageBody text={text} />}
@@ -291,7 +295,7 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
         <div className="mintbot-reply-body msg-conclusion" ref={replyBody}>
           <TextBlockView block={{ kind: "text", text }} />
         </div>
-        {platform && issue && <p role="status" className="text-xs text-text-muted">{appText(issue)}</p>}
+        {platform && issue && <p role="status" className="text-[length:var(--text-caption)] text-text-muted">{appText(issue)}</p>}
         {target && <button type="button" className="settings-action mt-2" disabled={!live}
           onClick={() => openMiBoSettings("connections", false, target)}>
           {uiText(target.clear ? "mintbot.connections.review" : "mintbot.connections.open", { name: uiText("mintbot.connections." + target.id) })}
@@ -472,11 +476,26 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   const [syncError, setSyncError] = useState("");
   const messages = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
   const chatRows=useMemo(()=>[...(displayed?.messages??[]),...(view?.platformMessages??[])].sort((a,b)=>a.timestamp-b.timestamp).slice(-(view?.chatDisplayLimit??Infinity)),
     [displayed?.messages,view?.platformMessages,view?.chatDisplayLimit]);
   const count = chatRows.length;
   const latestMessage = chatRows.at(-1)?.ref;
   const followLatest = useRef(true);
+  const [timelineFollower] = useState(() => new BottomFollower());
+  const [sentEntrance] = useState(() => new SentEntrance());
+  const animateSent = useCallback((node: HTMLElement | null, id: string) => sentEntrance.animate(node, id), [sentEntrance]);
+  const pointerHeld = useRef(false);
+  const pointerRelease = useRef<(() => void) | undefined>(undefined);
+  const previousLiveTail = useRef<{generation: string; ref?: string; timestamp?: number; platformShown: boolean} | undefined>(undefined);
+  const localSentIds = useRef(new Set<string>());
+  const pauseTimelineFollow = useCallback(() => {
+    timelineFollower.stop(); sentEntrance.clear();
+    const list = messages.current;
+    if (list && list.scrollHeight - list.clientHeight < 48) return;
+    followLatest.current = false;
+    setAwayFromLatest(true);
+  }, [timelineFollower]);
   useEffect(() => {
     if (!embedded) return;
     const reveal = () => {
@@ -651,27 +670,98 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     return () => window.clearInterval(timer);
   }, [visible, link?.mode, link?.state, sending, view?.busy, awaitingThisTurn, awaitedReply]);
 
-  const scrollToLatest = useCallback(() => {
+  const scrollToLatest = useCallback((animate = false) => {
     const list = messages.current;
-    if (!list || !visible || showingSettings || list.clientHeight === 0) return;
+    if (!list || !visible || showingSettings || paperPanel || list.clientHeight === 0 || pointerHeld.current) return;
+    if (followLatest.current && (animate || timelineFollower.running)) {
+      timelineFollower.follow(list, () => followLatest.current && !pointerHeld.current, settled => {
+        scrollGeometry.current = { list, top: list.scrollTop, height: list.scrollHeight, viewport: list.clientHeight };
+        if (settled) { setAwayFromLatest(false); markVisibleReplies(); }
+      });
+      return;
+    }
+    timelineFollower.stop();
     if (followLatest.current) list.scrollTop = list.scrollHeight;
     scrollGeometry.current = { list, top: list.scrollTop, height: list.scrollHeight, viewport: list.clientHeight };
     setAwayFromLatest(list.scrollHeight - list.scrollTop - list.clientHeight >= 48);
-  }, [visible, showingSettings]);
+  }, [visible, showingSettings, paperPanel, timelineFollower, markVisibleReplies]);
 
-  // Saved voice cards arrive independently of text history and can grow again
-  // when a summary or expanded transcript arrives. Commit card changes before paint.
-  useLayoutEffect(scrollToLatest, [scrollToLatest, count, latestMessage, foregroundWorking, outgoing.length, voiceCards]);
+  // MiBo receives completed assistant messages from the host, not token deltas.
+  // Only a genuinely new live tail gets scrolling motion. Loading history,
+  // switching generations and updating voice cards retain their normal layout.
+  useLayoutEffect(() => {
+    const tail = chatRows.at(-1);
+    const previous = previousLiveTail.current;
+    const live = visible && !showingSettings && !paperPanel && !!view;
+    const platformShown = !!view?.platformMessages;
+    // Establish the first live snapshot as baseline. Only a continuous,
+    // recently appended tail is a live arrival; reconnect, older pagination
+    // and a large catch-up snapshot must never replay history motion.
+    let arrivals: typeof chatRows = [];
+    if (live && previous?.generation === view.generation && tail?.ref !== previous.ref) {
+      const index = previous.ref ? chatRows.findIndex(message => message.ref === previous.ref) : -1;
+      if (!previous.ref || index >= 0) arrivals = chatRows.slice(index + 1).filter(message =>
+        (previous.timestamp === undefined || message.timestamp >= previous.timestamp) &&
+        (!message.platform || previous.platformShown === platformShown) &&
+        !(message.requestId && localSentIds.current.has(message.requestId)));
+      if (arrivals.length > 3) arrivals = [];
+    }
+    previousLiveTail.current = live ? {generation: view.generation, ref: tail?.ref, timestamp: tail?.timestamp, platformShown} : undefined;
+    const advance = arrivals.length > 0 && followLatest.current && !pointerHeld.current;
+    const list = messages.current;
+    if (advance && list) {
+      const nodes = Array.from(list.querySelectorAll<HTMLElement>("[data-message-ref]"));
+      const card = composer.current?.querySelector<HTMLElement>(".mintbot-card");
+      for (const message of arrivals) {
+        const node = nodes.find(element => element.dataset.messageRef === message.ref);
+        if (!node) continue;
+        const key = "arrival:" + message.ref;
+        sentEntrance.remember(key, list, "bottom", card, () => followLatest.current && !pointerHeld.current);
+        sentEntrance.animate(node, key);
+      }
+    }
+    scrollToLatest(advance);
+  }, [scrollToLatest, count, latestMessage, foregroundWorking, outgoing.length, voiceCards, view?.generation, !!view, visible, showingSettings, paperPanel, sentEntrance]);
+  useEffect(() => {
+    if (!visible || showingSettings || paperPanel) timelineFollower.stop();
+    return () => {
+      timelineFollower.stop(); sentEntrance.clear();
+      pointerRelease.current?.(); pointerHeld.current = false;
+    };
+  }, [timelineFollower, sentEntrance, visible, showingSettings, paperPanel, view?.generation]);
+
+  // Saved voice cards arrive independently of text history and can grow again.
+  // Composer and viewport changes preserve immediate layout; they are not a new-chat animation.
 
   useLayoutEffect(() => {
-    const list = messages.current, content = thread.current;
-    if (!list || !content || typeof ResizeObserver === "undefined") return;
-    // Image previews load after the message, and the composer can change the viewport height.
-    const observer = new ResizeObserver(scrollToLatest);
+    const list = messages.current, content = thread.current, compose = composer.current;
+    if (!list || !content || !compose) return;
+    const updateLayout = () => {
+      // The scrollport extends behind the composer; reserve the full live height,
+      // including draft attachments, quote, recording controls and bottom spacing.
+      // Hidden tabs report 0: retain the last real geometry until visible again.
+      const height = Math.ceil(compose.getBoundingClientRect().height);
+      if (height > 0) {
+        const clearance = `${height}px`;
+        if (list.style.getPropertyValue("--mintbot-composer-clearance") !== clearance) {
+          list.style.setProperty("--mintbot-composer-clearance", clearance);
+        }
+      }
+      const card = compose.querySelector<HTMLElement>(".mintbot-card");
+      if (card) updateComposerFade(list, card);
+      scrollToLatest();
+    };
+    updateLayout();
+    if (typeof ResizeObserver === "undefined") return;
+    // Image previews and composer height can change independently of text history.
+    const observer = new ResizeObserver(updateLayout);
     observer.observe(content);
     observer.observe(list);
+    observer.observe(compose, {box: "border-box"});
+    const card = compose.querySelector(".mintbot-card");
+    if (card) observer.observe(card, {box:"border-box"});
     return () => observer.disconnect();
-  }, [scrollToLatest, showSetup]);
+  }, [scrollToLatest, showSetup, paperPanel, timelineFollower]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(markVisibleReplies);
@@ -707,7 +797,19 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
 
     const row = retryRow ?? (!standalone && !topicMessage && view ? {id:crypto.randomUUID(), text, files:sentFiles, quote, reply:replyToNotice,
       instance:expectedInstance, generation:view.generation, target:view.target} : undefined);
+    const followsSend = followLatest.current && !pointerHeld.current;
+    timelineFollower.stop();
+    const smoothSend = !!(row && !retryRow && followsSend && visible && messages.current &&
+      timelineFollower.prepareSend(messages.current, () => followLatest.current && !pointerHeld.current));
     if (row) {
+      if (!retryRow) {
+        localSentIds.current.add(row.id);
+        if (localSentIds.current.size > 200) localSentIds.current.delete(localSentIds.current.values().next().value!);
+        if (visible && followsSend) {
+          const card = composer.current?.querySelector<HTMLElement>(".mintbot-card");
+          sentEntrance.remember(row.id, card?.querySelector<HTMLElement>(".chat-input"), "input", card, () => followLatest.current && !pointerHeld.current);
+        }
+      }
       setOutgoing(rows => retryRow ? rows.map(r => r.id === row.id ? {...r,error:undefined} : r) : [...rows,row]);
       if (!retryRow) {
         heldFiles.current.set(row.id, attachmentIds);
@@ -732,7 +834,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
       const timeout = window.setTimeout(() => attempt.finish(uiText("mintbot.sendTimedOut")), sendTimeout);
       activeSend.current = attempt;
       latestSend.current = attempt.id;
-      followLatest.current = true;
+      if (!smoothSend && (!row || retryRow)) { timelineFollower.stop(); followLatest.current = true; }
       setSending(true);
       setError("");
       setSendFailure(undefined);
@@ -878,6 +980,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   async function jumpToChatMessage(ref:string){
     const generation=view?.generation, hostId=instance.current;
     if(!generation)return;
+    timelineFollower.stop();
     followLatest.current=false;
     const matches=(m:{ref:string})=>m.ref===ref;
     let snapshot:MintBotView|undefined=view;
@@ -971,7 +1074,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
         {link?.state==="offline" && (papers||link.deviceId) && <div className="mintbot-header-actions no-drag">
           <MiBoMore active={visible} state={extensions} onOpen={setPanel}/>
         </div>}
-        <WindowControls includeLinux={!embedded} />
+        {!embedded && <WindowControls includeLinux />}
       </header>
       <MintBotSetup style={displayProfile?.style ?? companion?.style} onOpenConnection={embedded ? ()=>openMiBoSettings("host") : undefined} offline={link.state === "offline"} paused={link.paused} recovery={link.recovery} canRestartService={link.canRestartService} />
     </main></PackageHost>;
@@ -1023,7 +1126,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           </>}
           <MiBoMore key={link?.instanceId} active={visible} state={extensions} toggle={manageExtensions} onOpen={which=>{setNoteJump(undefined);setPanel(which);}}/>
         </div>}
-        <WindowControls includeLinux={!embedded} />
+        {!embedded && <WindowControls includeLinux />}
       </header>
       <div className="mintbot-workspace">
         {!embedded && !paperPanel && <aside className="mintbot-sidebar" aria-label={name}>
@@ -1054,12 +1157,42 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
             {link?.state === "connected" && !view && !syncError && <div className="mintbot-link-hint" role="status">
               {uiText(sending ? "mintbot.historySendWaiting" : "mintbot.historySyncing")}
             </div>}
-            <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" data-follow-latest={!awayFromLatest} onScroll={event => {
+            <div className="chat-messages mintbot-messages selectable" ref={messages} role="log" data-follow-latest={!awayFromLatest}
+              onWheel={event => {
+                timelineFollower.stop(); sentEntrance.clear();
+                if (event.deltaY < 0) pauseTimelineFollow();
+              }}
+              onPointerDown={() => {
+                timelineFollower.stop(); sentEntrance.clear();
+                pointerRelease.current?.();
+                pointerHeld.current = true;
+                const release = () => {
+                  pointerHeld.current = false;
+                  pointerRelease.current?.();
+                  if (followLatest.current) scrollToLatest(true);
+                };
+                pointerRelease.current = () => {
+                  window.removeEventListener("pointerup", release);
+                  window.removeEventListener("pointercancel", release);
+                  pointerRelease.current = undefined;
+                };
+                window.addEventListener("pointerup", release);
+                window.addEventListener("pointercancel", release);
+              }}
+              onTouchMove={() => { timelineFollower.stop(); sentEntrance.clear(); }}
+              onKeyDown={event => {
+                if (["PageUp", "Home", "ArrowUp"].includes(event.key) && !(event.target as HTMLElement).closest("textarea,input,select,[contenteditable]")) pauseTimelineFollow();
+              }}
+              onScroll={event => {
               const list = event.currentTarget;
               if (!visible || showingSettings || list.clientHeight === 0) return;
               const wasFollowing = followLatest.current;
               const previous = scrollGeometry.current;
               const {scrollTop: top, scrollHeight: height, clientHeight: viewport} = list;
+              if (timelineFollower.running && wasFollowing) {
+                scrollGeometry.current = {list, top, height, viewport};
+                return;
+              }
               // A layout-driven scroll event may arrive before ResizeObserver.
               // Growth below the previous position is not the user scrolling up.
               if (wasFollowing && previous?.list === list && (height !== previous.height || viewport !== previous.viewport) && top >= previous.top - 1) {
@@ -1073,6 +1206,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
             }}>
               <div className="mintbot-thread" ref={thread}>
                 {(displayed?.hasOlder || view?.hasOlderPlatformMessages) && <button className="settings-action" onClick={() => {
+                  timelineFollower.stop(); sentEntrance.clear();
                   followLatest.current = false;
                   historyLimit.current += 80;
                   void refreshView.current?.(true);
@@ -1081,7 +1215,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   ...voiceCards.map(card=>({timestamp:card.endedAt??card.started,card}))].sort((a,b)=>a.timestamp-b.timestamp).map(entry => {
                   if ("card" in entry) return api.voiceAlpha&&<MintBotVoiceCard key={entry.card.id} api={api.voiceAlpha} card={entry.card}/>;
                   const {ref,...message}=entry.message;
-                  return <ChatLine portrait={portrait} throwTo={throwTo} key={ref} messageRef={ref} {...message} profile={displayProfile}
+                  return <ChatLine portrait={portrait} throwTo={throwTo} key={ref} messageRef={ref} {...message} profile={displayProfile} entrance={animateSent}
                   onUserReaction={canReact&&!message.platform&&message.role==="assistant"?emoji=>setReplyReaction(ref,emoji):undefined}
                   pinned={view?.pins?.some(p=>p.ref===ref)} onPin={view?.pins && !message.platform && message.role==="assistant" && message.text.trim() ? ()=>void changePin(ref,!view.pins?.some(p=>p.ref===ref)):undefined}
                   readReceipt={!!view && !showingSettings && message.role === "user" && message.read === true && !!message.requestId && receiptCandidates.has(message.requestId)}
@@ -1093,8 +1227,8 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                 </div>}
                 {outgoing.filter(r => r.instance === link?.instanceId && r.generation === displayed?.generation &&
                   !displayed.messages.some(m => m.role === "user" && m.requestId === r.id)).map(row =>
-                  <div key={row.id} className="mintbot-user-row">
-                    <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
+                  <div key={row.id} className="mintbot-user-row" ref={node => animateSent(node, row.id)}>
+                    <div className="msg-bubble-user min-w-0">
                       {row.quote&&<div className="mintbot-quote-source">{plainMarkdownPreview(row.quote.text)}</div>}{row.files.map(f => <div key={f.id}>{f.name}</div>)}{row.text && <MessageBody text={row.text}/>}
                     </div>
                     {!row.error && !row.accepted && <small className="text-text-muted" role="status">{uiText("mintbot.sendingMessage")}</small>}
@@ -1112,7 +1246,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
             <ImageViewer view={visible ? preview : null} onClose={closePreview}/>
             {api.voiceAlpha&&<MintBotLiveVoice api={api.voiceAlpha} onSettings={()=>embedded ? openMiBoSettings("voice") : setPanel("voice-settings")} toolbar={voiceToolbar} showingSettings={showingSettings || !!paperPanel || !visible}
               statusKey={JSON.stringify([link?.mode,link?.state,link?.instanceId,view?.generation])}/>}
-            <div className="mintbot-compose" onDragOver={event => {
+            <div className="mintbot-compose" ref={composer} onDragOver={event => {
               if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault();
             }} onDrop={event => {
               const files = Array.from(event.dataTransfer.files);
@@ -1121,6 +1255,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
               {awayFromLatest && <button type="button" className="new-msg-bubble new-msg-bubble--icon"
                 data-em-tooltip={uiText("ui.MintBot.jumpToLatest")} aria-label={uiText("ui.MintBot.jumpToLatest")}
                 onClick={() => {
+                  timelineFollower.stop(); sentEntrance.clear();
                   followLatest.current = true;
                   scrollToLatest();
                   textarea.current?.focus({ preventScroll: true });

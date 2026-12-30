@@ -707,6 +707,144 @@ it.each(["local","remote"] as const)("places the saved %s host call card after i
   } finally { await page.close(); }
 });
 
+it("animates only the freshly sent local MiBo row, follows a live host reply and yields to manual scroll", async () => {
+  const ui = client();
+  ui.resolveView(liveView("initial", "Existing conversation"));
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+  const entrance = vi.fn(), received = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "animate", {
+    configurable: true,
+    value: function(this: HTMLElement) {
+      if (this.classList.contains("mintbot-user-row")) entrance(this);
+      if(this.dataset.messageRef) received(this);
+      return {cancel() {}, finished: Promise.resolve()} as unknown as Animation;
+    },
+  });
+  let next=0, now=0;
+  const frames = new Map<number, FrameRequestCallback>();
+  const raf=vi.spyOn(globalThis,"requestAnimationFrame").mockImplementation(fn=>{frames.set(++next,fn);return next;});
+  const cancel=vi.spyOn(globalThis,"cancelAnimationFrame").mockImplementation(id=>{frames.delete(id);});
+  const step=()=>act(async()=>{
+    now+=16; const pending=[...frames.values()]; frames.clear(); for(const fn of pending) fn(now);
+  });
+  try {
+    await ui.open();
+    expect(entrance).not.toHaveBeenCalled();
+    const log=ui.host.querySelector<HTMLDivElement>(".mintbot-messages")!;
+    let height=600, top=300;
+    Object.defineProperties(log,{
+      clientHeight:{get:()=>300}, scrollHeight:{get:()=>height},
+      scrollTop:{get:()=>top,set:(n:number)=>{top=Math.max(0,Math.min(n,height-300));}},
+    });
+    await act(async()=>ui.host.querySelector<HTMLButtonElement>(".send-btn")!.click());
+    expect(ui.send).toHaveBeenCalledOnce();
+    expect(top).toBe(300);
+    await step(); await step();
+    expect(entrance).toHaveBeenCalledTimes(1);
+    for(let i=0;i<12;i++) await step();
+    const id=ui.send.mock.calls[0]![1]!;
+    // The real host acknowledgement replaces the optimistic row, never replays its entrance.
+    const reply = {role:"assistant",ref:"new-answer",text:"Complete host answer",timestamp:3,replyToRequestId:id} as const;
+    const confirmed={...liveView("initial","Existing conversation"),messages:[sentMessage(id)]};
+    ui.view.mockResolvedValue(confirmed);
+    await act(async()=>ui.refresh());
+    expect(entrance).toHaveBeenCalledTimes(1);
+    height=720;
+    ui.view.mockResolvedValue({...confirmed,messages:[...confirmed.messages,reply]});
+    await act(async()=>ui.refresh());
+    // The complete host message is immediately present, but its timeline position is eased.
+    expect(ui.host.textContent).toContain(reply.text);
+    expect(top).toBe(300);
+    await step(); await step();
+    expect(received).toHaveBeenCalledTimes(1);
+    expect(top).toBeGreaterThan(300);
+    expect(top).toBeLessThan(420);
+    await act(async()=>{
+      log.dispatchEvent(new WheelEvent("wheel",{deltaY:-32,bubbles:true}));
+      top=270;
+      log.dispatchEvent(new Event("scroll"));
+    });
+    await step();
+    expect(top).toBe(270);
+    expect(log.dataset.followLatest).toBe("false");
+    await act(async()=>ui.host.querySelector<HTMLButtonElement>(".mintbot-compose .new-msg-bubble")!.click());
+    expect(top).toBe(420);
+    expect(log.dataset.followLatest).toBe("true");
+    expect(entrance).toHaveBeenCalledTimes(1);
+  } finally {
+    await ui.close();
+    raf.mockRestore(); cancel.mockRestore();
+    if(original)Object.defineProperty(HTMLElement.prototype,"animate",original);
+    else Reflect.deleteProperty(HTMLElement.prototype,"animate");
+  }
+});
+
+it("reserves the changing floating composer height without dragging a reader back to the latest message", async () => {
+  let notifyComposer: (() => void) | undefined;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      if (target.classList.contains("mintbot-compose")) {
+        notifyComposer = () => this.callback([], this as unknown as ResizeObserver);
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  const page = client();
+  try {
+    await page.open();
+    await act(async () => page.resolveView(liveView("initial", "first", "second")));
+    const log = page.host.querySelector<HTMLDivElement>(".mintbot-messages")!;
+    const compose = page.host.querySelector<HTMLDivElement>(".mintbot-compose")!;
+    let composerHeight = 66, top = 300, historyHeight = 600;
+    const card = page.host.querySelector<HTMLElement>(".mintbot-card")!;
+    card.style.borderTopLeftRadius="22px";
+    vi.spyOn(log, "getBoundingClientRect").mockImplementation(() => new DOMRect(0,0,400,400));
+    vi.spyOn(card, "getBoundingClientRect").mockImplementation(() => new DOMRect(0,400-composerHeight,400,composerHeight-22));
+    vi.spyOn(compose, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 300, 400, composerHeight));
+    Object.defineProperties(log, {
+      clientHeight: {get: () => 300},
+      scrollHeight: {get: () => historyHeight + Number.parseFloat(log.style.getPropertyValue("--mintbot-composer-clearance") || "0")},
+      scrollTop: {get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, log.scrollHeight - log.clientHeight)); }},
+    });
+    expect(notifyComposer).toBeTypeOf("function");
+    await act(async () => notifyComposer!());
+    expect(log.style.getPropertyValue("--mintbot-composer-clearance")).toBe("66px");
+    expect(Number.parseFloat(log.style.getPropertyValue("--chat-fade-start"))).toBeCloseTo(334-22*2/3);
+    expect(log.style.getPropertyValue("--chat-fade-edge")).toBe("334px");
+    expect(log.style.getPropertyValue("--chat-fade-end")).toBe("356px");
+    expect(top).toBe(366);
+    // An attachment or multiline input grows the real composer.
+    composerHeight = 113.2;
+    await act(async () => notifyComposer!());
+    expect(log.style.getPropertyValue("--mintbot-composer-clearance")).toBe("114px");
+    expect(Number.parseFloat(log.style.getPropertyValue("--chat-fade-end")) -
+      Number.parseFloat(log.style.getPropertyValue("--chat-fade-edge"))).toBe(22);
+    expect(top).toBe(414);
+    // Reading older content is not interrupted by a later composer resize.
+    await act(async () => { top = 103; log.dispatchEvent(new Event("scroll")); });
+    expect(log.dataset.followLatest).toBe("false");
+    composerHeight = 58;
+    historyHeight = 690;
+    await act(async () => notifyComposer!());
+    expect(log.style.getPropertyValue("--mintbot-composer-clearance")).toBe("58px");
+    expect(top).toBe(103);
+    // A hidden tab reports zero geometry: retain prior clearance.
+    composerHeight = 0;
+    await act(async () => notifyComposer!());
+    expect(log.style.getPropertyValue("--mintbot-composer-clearance")).toBe("58px");
+    expect(top).toBe(103);
+    // The existing jump button resumes follow and makes the last message visible.
+    const jump = page.host.querySelector<HTMLButtonElement>(".mintbot-compose .new-msg-bubble")!;
+    await act(async () => jump.click());
+    expect(top).toBe(448);
+    expect(log.dataset.followLatest).toBe("true");
+  } finally {
+    await page.close();
+  }
+});
+
 it("uses the shell sidebar for navigation without a second Back control in the embedded chat",async()=>{
   const ui=client();
   try{

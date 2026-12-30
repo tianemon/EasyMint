@@ -138,19 +138,18 @@ exports.restore = async function restore({
       wire.length === requestCount,
   );
   await library.getByRole("button", { name: "文档", exact: true }).click();
-  const activeTab = await page.locator(".tab-v3.active .tab-text-inner").innerText();
-  const otherTab = (await page.locator(".tab-v3:visible .tab-text-inner").allTextContents()).find(
-    (name) => name !== activeTab,
-  );
-  assert(otherTab, "The probe requires two open sessions");
+  const activeTitle = await page.locator(".chat-session-title").innerText();
   await versionMenu("V1");
   await menu("在聊天中引用").click();
   await composerReference().waitFor();
   const draft = page.locator("[data-chat-active] .input-card textarea");
   await draft.fill("保留草稿和旧版引用");
-  await page.locator(".tab-v3:visible").filter({ hasText: otherTab }).click();
+  await page.getByRole("button", { name: "返回会话列表", exact: true }).click();
+  const history = page.locator(".sb-session-history");
+  await history.locator(".session-item.active").waitFor();
+  await history.locator(".session-item:not(.active)").first().click();
   await composerReference().waitFor({ state: "detached" });
-  await page.locator(".tab-v3:visible").filter({ hasText: activeTab }).click();
+  await history.getByText(activeTitle, { exact: true }).click();
   await composerReference().waitFor();
   check(
     "切会话再返回，草稿和已选旧版引用一起恢复",
@@ -165,6 +164,9 @@ exports.restore = async function restore({
         .filter((x) => x.scenario === "readArchive")
         .every((x) => x.snapshotSelection && x.readAvailable),
   );
+  await page.getByRole("button", { name: "文件", exact: true }).first().click();
+  await page.getByRole("button", { name: "项目资产", exact: true }).click();
+  await library.getByRole("button", { name: "文档", exact: true }).click();
   await versionMenu("V1");
   await menu("在聊天中引用").click();
   await composerReference().waitFor();

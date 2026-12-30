@@ -3,6 +3,9 @@ import { appText } from "../../lib/i18n";
 import { useTranslation } from "react-i18next";
 import "../../lib/i18n";
 import { useEffect, useState } from "react";
+import { ArrowDownToLine, CircleAlert, CircleCheck, LoaderCircle } from "lucide-react";
+import { Modal } from "../ui/Modal";
+import { DialogCloseButton } from "../ui/DialogCloseButton";
 import { confirmDialog } from "../ui/ConfirmDialog";
 import { useThemeStore } from "../../stores/theme-store";
 
@@ -24,33 +27,10 @@ export function AboutTab(): JSX.Element {
   const downloadManually = window.electronAPI?.platform === "linux";
   const isDark = useThemeStore((s) => s.effective) === "dark";
   const [appVersion, setAppVersion] = useState("");
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatusState>({ status: "idle" });
-  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     window.electronAPI?.app?.getVersion?.().then((v) => setAppVersion(v)).catch(() => {});
-    window.electronAPI?.app?.hasUpdate?.().then(({ hasUpdate, version }) => {
-      if (hasUpdate && version) setUpdateStatus({ status: "downloaded", version });
-    }).catch(() => {});
   }, []);
-
-  // 监听更新状态广播
-  useEffect(() => {
-    const off = window.electronAPI?.app?.onUpdateStatus?.((data) => {
-      setUpdateStatus(data);
-      setChecking(data.status === "checking");
-    });
-    return () => { off?.(); };
-  }, []);
-
-  const handleCheckUpdate = () => {
-    setChecking(true);
-    window.electronAPI?.app?.checkUpdate?.().catch(() => setChecking(false));
-  };
-
-  const handleInstallUpdate = () => {
-    window.electronAPI?.app?.installUpdate?.();
-  };
 
   /** 重跑初始设置，并在返回工作台后重播新建项目蒙版。 */
   const handleRerunOnboarding = async () => {
@@ -74,73 +54,19 @@ export function AboutTab(): JSX.Element {
         <p className="text-sm text-text-secondary mt-1">{t("about.tagline")}</p>
       </div>
 
-      {/* 版本号 + 更新检测 */}
-      <div className="flex flex-col items-center gap-2">
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-text-primary font-medium">v{appVersion || "..."}</span>
-          <button
-            type="button"
-            className="w-5 h-5 flex items-center justify-center text-text-secondary hover:text-accent transition-colors"
-            aria-label={t(downloadManually ? "about.releaseDownloads" : "about.checkUpdates")}
-            data-em-tooltip={downloadManually ? t("about.releaseDownloads") : undefined}
-            onClick={handleCheckUpdate}
-            disabled={checking}
-           
-          >
-            <svg className={`w-4 h-4 ${checking ? "animate-spin" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
-            </svg>
-          </button>
-        </div>
-
-        {/* 更新状态文案 */}
-        {updateStatus.status === "checking" && (
-          <span className="text-xs text-text-secondary">{t("about.checking")}</span>
-        )}
-        {updateStatus.status === "available" && (
-          <span className="text-xs text-accent">{t("about.available", { version: updateStatus.version })}</span>
-        )}
-        {updateStatus.status === "downloading" && (
-          <div className="flex flex-col items-center gap-1 w-56">
-            <span className="text-xs text-accent whitespace-nowrap">
-              {t("about.downloading", { version: updateStatus.version, percent: updateStatus.percent ?? 0 })}
-              {updateStatus.transferred != null && updateStatus.totalSize
-                ? `（${formatMB(updateStatus.transferred)} / ${formatMB(updateStatus.totalSize)}）`
-                : ""}
-            </span>
-            <div className="w-full h-1 rounded-full bg-surface-hover overflow-hidden">
-              <div className="h-full bg-accent transition-all" style={{ width: `${updateStatus.percent ?? 0}%` }} />
-            </div>
-          </div>
-        )}
-        {updateStatus.status === "downloaded" && (
-          <button
-            type="button"
-            className="px-4 py-1.5 rounded-[var(--radius-lg)] btn-accent text-xs font-medium"
-            onClick={handleInstallUpdate}
-          >
-            {t("about.restart", { version: updateStatus.version })}
-          </button>
-        )}
-        {updateStatus.status === "no-update" && (
-          <span className="text-xs text-text-muted">{t("about.latest")}</span>
-        )}
-        {updateStatus.status === "error" && (
-          // 一句人话给普通用户、原文小字给排查：更新失败此前只有固定文案，真因拿不到
-          <div className="flex flex-col items-center gap-1 max-w-[22rem]">
-            <span className="text-xs text-text-muted">
-              {t(updateStatus.errorPhase === "download" ? "about.downloadFailed" : "about.checkFailed")}
-            </span>
-            {updateStatus.errorMessage && (
-              <span
-                className="text-[length:var(--text-2xs)] text-text-muted break-all text-center"
-                data-em-tooltip={appText(updateStatus.errorMessage)}
-              >
-                {appText(updateStatus.errorMessage)}
-              </span>
-            )}
-          </div>
-        )}
+      <div className="flex items-center gap-2 text-sm">
+        <span className="text-text-primary font-medium">v{appVersion || "..."}</span>
+        <button
+          type="button"
+          className="w-5 h-5 flex items-center justify-center text-text-secondary hover:text-accent transition-colors"
+          aria-label={t(downloadManually ? "about.releaseDownloads" : "about.checkUpdates")}
+          data-em-tooltip={downloadManually ? t("about.releaseDownloads") : undefined}
+          onClick={openUpdateDialog}
+        >
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
+          </svg>
+        </button>
       </div>
 
       <div className="flex items-center gap-2 text-sm">
@@ -195,5 +121,107 @@ export function AboutTab(): JSX.Element {
         {t("about.rerunOnboarding")}
       </button>
     </div>
+  );
+}
+
+const checkUpdatesEvent = "em:check-app-updates";
+
+function openUpdateDialog() {
+  window.dispatchEvent(new Event(checkUpdatesEvent));
+}
+
+function UpdateStrip({ update, onRetry }: { update: UpdateStatusState; onRetry: () => void }) {
+  const { t } = useTranslation();
+  const { status, version, transferred, totalSize, errorPhase, errorMessage } = update;
+  const percent = Math.min(100, Math.max(0, update.percent ?? 0));
+  const downloading = status === "downloading";
+  const ready = status === "downloaded";
+  const failed = status === "error";
+  const Icon = failed ? CircleAlert : ready || status === "no-update" ? CircleCheck
+    : downloading ? ArrowDownToLine : LoaderCircle;
+
+  function statusText() {
+    switch (status) {
+      case "no-update": return t("about.latest");
+      case "available": return t("about.available", { version });
+      case "downloading": return t("about.downloading", { version, percent });
+      case "downloaded": return t("about.updateReady");
+      case "error": return t(errorPhase === "download" ? "about.downloadFailed" : "about.checkFailed");
+      default: return t("about.checking");
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-4 py-5 ps-5 pe-12">
+      <div className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-alt">
+        <Icon size={21} aria-hidden="true" className={failed ? "text-danger" : Icon === LoaderCircle ? "motion-safe:animate-spin text-text-primary" : "text-text-primary"} />
+      </div>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <h2 className="text-sm font-semibold text-text-primary">EasyMint</h2>
+          {downloading && transferred != null && totalSize != null && totalSize > 0 &&
+            <span className="text-xs tabular-nums text-text-secondary">{formatMB(transferred)} / {formatMB(totalSize)}</span>}
+        </div>
+        <p role="status" className="text-xs text-text-secondary tabular-nums">{statusText()}</p>
+        {(downloading || ready) && (
+          <div role="progressbar" aria-label={t("about.checkUpdates")} aria-valuenow={ready ? 100 : percent}
+            className="h-1.5 overflow-hidden rounded-full bg-surface-hover">
+            <div className="h-full rounded-full bg-accent motion-safe:transition-[width]" style={{ width: `${ready ? 100 : percent}%` }} />
+          </div>
+        )}
+        {failed && errorMessage && (
+          <p className="max-h-20 overflow-y-auto break-all text-xs text-text-muted select-text">{appText(errorMessage)}</p>
+        )}
+      </div>
+      {failed && <button type="button" className="settings-action shrink-0" onClick={onRetry}>{t("about.retry")}</button>}
+      {ready && <button type="button" className="settings-action btn-accent" onClick={() => window.electronAPI.app.installUpdate()}>
+        {t("about.restart", { version })}
+      </button>}
+    </div>
+  );
+}
+
+export function ApplicationAboutDialog() {
+  const { t } = useTranslation();
+  const [view, setView] = useState<"about" | "update">();
+  const [update, setUpdate] = useState<UpdateStatusState>({ status: "idle" });
+  const close = () => setView(undefined);
+
+  useEffect(() => {
+    const api = window.electronAPI?.app;
+    // Keep listening while closed. A check during an existing download gets no new start event.
+    const offStatus = api?.onUpdateStatus?.(data => {
+      setUpdate(data);
+      if (data.status === "idle") setView(current => current === "update" ? undefined : current);
+    });
+    function check() {
+      setView("update");
+      setUpdate(current => ["available", "downloading", "downloaded"].includes(current.status)
+        ? current : { status: "checking" });
+      api?.checkUpdate?.().catch(() => setUpdate({ status: "error", errorPhase: "check" }));
+    }
+    const offMenu = window.electronAPI?.win?.onShowAbout?.(checkUpdates => {
+      if (checkUpdates) check();
+      else setView("about");
+    });
+    window.addEventListener(checkUpdatesEvent, check);
+    return () => {
+      offStatus?.();
+      offMenu?.();
+      window.removeEventListener(checkUpdatesEvent, check);
+    };
+  }, []);
+
+  if (!view) return null;
+  const about = view === "about";
+  return (
+    <Modal key={view} onClose={close} overlayClassName="bg-black/40">
+      <div role="dialog" aria-modal="true" aria-label={t(about ? "menu.about" : "about.checkUpdates")}
+        className="modal-card relative max-h-[85vh] max-w-[92vw] overflow-y-auto rounded-[var(--radius-xl)] bg-[var(--modal-fill)] shadow-xl"
+        style={{ width: about ? 440 : 480 }}>
+        <div className="absolute top-3 right-3"><DialogCloseButton onClick={close} /></div>
+        {about ? <div className="px-6"><AboutTab /></div> : <UpdateStrip update={update} onRetry={openUpdateDialog} />}
+      </div>
+    </Modal>
   );
 }

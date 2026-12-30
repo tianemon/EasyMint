@@ -139,6 +139,27 @@ describe("chat math", () => {
   });
 });
 
+it("parses inline code without removing literal, fenced, or unfinished backticks in either chat renderer", async () => {
+  const { renderMessageBody } = await import("./chat-markdown");
+  const tick = String.fromCharCode(96);
+  const source = [
+    "Use " + tick + "read" + tick + " now.",
+    "Literal: " + String.fromCharCode(92) + tick,
+    tick.repeat(3) + "txt",
+    tick + "fenced" + tick,
+    tick.repeat(3),
+    "Unfinished " + tick + "partial",
+  ].join("\n\n");
+  for (const render of [renderChatMarkdown, renderMessageBody]) {
+    const el = document.createElement("div");
+    el.innerHTML = render(source);
+    expect(el.querySelector("code")?.textContent, el.innerHTML).toBe("read");
+    expect(el.querySelector("pre code")?.textContent).toContain(tick + "fenced" + tick);
+    expect(el.textContent).toContain("Literal: " + tick);
+    expect(el.textContent).toContain("Unfinished " + tick + "partial");
+  }
+});
+
 it("renders incoming text without importing private file actions, raw HTML or remote images", async () => {
   const {renderMessageBody} = await import("./chat-markdown");
   const el = document.createElement("div");

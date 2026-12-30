@@ -1,4 +1,5 @@
 import { VoiceInputSettingsSection } from "./VoiceInputSettings";
+import { ChevronDown } from "lucide-react";
 import { thinkingLevelOptions } from "../../lib/thinking-options";
 import { Select } from "../Select";
 import { confirmFullAccess } from "../permission-confirmation";
@@ -47,9 +48,10 @@ function ChatThinkingLevelSection(): JSX.Element {
 
   return (
     <section>
-      <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("ui.ProvidersTab.defaultThinkingLevelChat")}</h3>
-      <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
+      <h4 className="text-sm text-text-primary mb-2">{uiText("ui.ProvidersTab.defaultThinkingLevelChat")}</h4>
+      <div>
         <Select
+          aria-label={uiText("ui.ProvidersTab.defaultThinkingLevelChat")}
           block
           borderless
           value={chatThinkingLevel}
@@ -83,9 +85,10 @@ function ChatPermissionModeSection(): JSX.Element {
 
   return (
     <section>
-      <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("ui.ProvidersTab.defaultPermissionModeChat")}</h3>
-      <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
+      <h4 className="text-sm text-text-primary mb-2">{uiText("ui.ProvidersTab.defaultPermissionModeChat")}</h4>
+      <div>
         <Select
+          aria-label={uiText("ui.ProvidersTab.defaultPermissionModeChat")}
           block
           borderless
           value={chatPermissionMode}
@@ -128,25 +131,36 @@ export function ChatTab(props: ChatTabProps): JSX.Element {
 
   return (
     <div className="em-flat-settings space-y-4">
-      <ChatThinkingLevelSection />
-      <ChatPermissionModeSection />
+      <section>
+        <h3 className="text-sm font-medium text-text-secondary mb-2">{t("settings.chatDefaults")}</h3>
+        <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-4">
+          <ChatThinkingLevelSection />
+          <ChatPermissionModeSection />
+        </div>
+      </section>
       <VoiceInputSettingsSection />
-      <div className="flex items-center justify-between gap-3 text-sm text-text-primary">
-        <span>{identityLabel}</span>
-        <Toggle ariaLabel={identityLabel} checked={showIdentity} disabled={saving} onChange={changeIdentity} />
-      </div>
-      {saveError && <p role="alert" className="text-sm text-danger">{saveError}</p>}
-      <button
-        type="button"
-        className="settings-action"
-        aria-expanded={expanded}
-        aria-controls={archiveId}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        {t("sessions.archived")}
-      </button>
-      <section id={archiveId} aria-label={t("sessions.archived")} hidden={!expanded}>
-        {expanded && <ArchivedChatList key={props.projectPath} {...props} />}
+      <section>
+        <h3 className="text-sm font-medium text-text-secondary mb-2">{t("settings.chatDisplayAndManagement")}</h3>
+        <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-3 text-sm text-text-primary">
+          <div className="flex items-center justify-between gap-3">
+            <span>{identityLabel}</span>
+            <Toggle ariaLabel={identityLabel} checked={showIdentity} disabled={saving} onChange={changeIdentity} />
+          </div>
+          {saveError && <p role="alert" className="text-danger">{saveError}</p>}
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3 py-1 text-start hover:text-text-secondary"
+            aria-expanded={expanded}
+            aria-controls={archiveId}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {t("sessions.archived")}
+            <ChevronDown size={16} aria-hidden="true" className={expanded ? "rotate-180" : ""} />
+          </button>
+          <section id={archiveId} aria-label={t("sessions.archived")} hidden={!expanded}>
+            {expanded && <ArchivedChatList key={props.projectPath} {...props} />}
+          </section>
+        </div>
       </section>
     </div>
   );

@@ -2,7 +2,7 @@ import {ComposerCommands} from "./project-plugins/Dock";
 import { composerEnterMode } from "./chat-utils";
 import { chatDocumentAccept, chatImageAccept } from "@shared/chat-upload-types";
 import type { OutputMode } from "@shared/collaboration";
-import { Check, ChevronDown, LoaderCircle, ShieldAlert, ShieldCheck, ShieldLock, Square } from "lucide-react";
+import { Check, ChevronDown, ShieldAlert, ShieldCheck, ShieldLock, Square } from "lucide-react";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ChatInputCard, ChatSendButton, ChatTextarea } from "./ChatInputCard";
 import { VoiceInputButton, type DictationSendControl, type VoicePhase } from "./VoiceInputButton";
@@ -236,7 +236,7 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
                 type="button"
                 role="menuitemradio"
                 aria-checked={selected}
-                className={`permission-mode-option ${selected ? "is-selected" : ""} ${mode === "full" ? "is-full" : ""}`}
+                className="permission-mode-option"
                 onClick={() => { onChange(mode); close(); }}
                 onKeyDown={(event) => moveFocus(event, index)}
               >
@@ -245,7 +245,9 @@ function PermissionModePicker({ value, onChange }: { value: PermissionMode; onCh
                   <span className="permission-mode-option-title">{item.text}</span>
                   <span className="permission-mode-option-description">{item.description}</span>
                 </span>
-                {selected && <Check size={14} strokeWidth={2.4} className="shrink-0 text-accent" aria-label={uiText("ui.ChatInput.selected")} />}
+                <span className="w-4 shrink-0 text-accent">
+                  {selected && <Check size={16} strokeWidth={2.3} aria-label={uiText("ui.ChatInput.selected")} />}
+                </span>
               </button>
             );
           })}
@@ -491,16 +493,6 @@ export const ChatInput = memo(function ChatInput({
     {!!queueItems?.length && <QueuedChatMessages items={queueItems} onAction={actOnQueue} />}
     <ChatInputCard>
       <ComposerActivityGlow active={glowActive} />
-      {/* Compact 蒙版 */}
-      {compacting && (
-        <div className="absolute inset-0 z-float rounded-[var(--radius-lg)] bg-surface/70 backdrop-blur-[2px] flex items-center justify-center">
-          <div className="flex items-center gap-2">
-            <LoaderCircle className="w-4 h-4 text-accent animate-spin" aria-hidden="true" />
-            <span className="text-sm text-text-secondary font-medium">{uiText("ui.ChatInput.compactingContextPleaseWait")}</span>
-          </div>
-        </div>
-      )}
-      {/* 上半：输入框 */}
       <div className="input-top">
         {!busy && attaches.length > 0 && <AttachPreview attaches={attaches} setAttaches={setAttaches} onPreview={onPreviewImage} onRemoveAttachment={onRemoveAttachment} />}
         {preparingPaste && <div role="status" className="text-xs text-text-muted">{uiText("ui.ChatInput.preparingPastedText")}</div>}

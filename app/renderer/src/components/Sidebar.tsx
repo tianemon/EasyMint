@@ -286,13 +286,13 @@ export function Sidebar({
 
       {/* 两页分别滚动，隐藏后保留列表状态。 */}
       <section className="sb-content" aria-label={t("nav.sessions")} hidden={showFiles}>
-        <div className="sb-session-lists flex flex-col min-h-0 flex-1">
+        <div className="sb-session-lists flex h-full flex-col min-h-0 flex-1">
           <SessionHistory
             projectPath={projectPath}
             search={searchOpen ? { projectId: projectId ?? "", onClose: () => setSearchOpen(false) } : undefined}
             onSessionClick={onSessionClick}
             onSessionDelete={onSessionDelete}
-            activeSessionId={activeSessionId}
+            activeSessionId={miBoView.active ? undefined : activeSessionId}
             refreshKey={(sessionRefreshKey ?? 0) + sessionRefresh}
             onArchived={() => setSessionRefresh((v) => v + 1)}
           />

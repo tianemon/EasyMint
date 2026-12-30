@@ -84,14 +84,20 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 }
 .mintbot-setup-features li { padding: var(--s1) var(--s2); border-radius: var(--radius-lg); background: var(--color-surface-alt); }
 .mintbot-setup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-block-start: var(--s2); }
-.mintbot-messages { flex: 1; min-height: 0; overflow: auto; font-size: var(--text-body); }
+.mintbot-messages {
+  flex: 1; min-height: 0; overflow: auto; font-size: var(--text-body);
+  /* Extend the actual scrollport beneath the floating composer. The measured
+     height is also reserved at the end of the thread, so the last reply remains visible. */
+  margin-block-end: calc(0px - var(--mintbot-composer-clearance, 0px));
+  scroll-padding-block-end: var(--mintbot-composer-clearance, 0px);
+}
 .mintbot-messages[data-follow-latest="true"] { overflow-anchor: none; }
 .mintbot-compose { width: var(--chat-content-width); margin-inline: auto; }
 .mintbot-thread {
   display: grid; gap: var(--chat-block-gap); width: var(--chat-content-width);
   /* Center against the full chat area, not the timeline's scrollbar-reduced width. */
   margin-inline-start: var(--chat-content-inset);
-  padding-block: 22px var(--s4);
+  padding-block: 22px calc(var(--s4) + var(--mintbot-composer-clearance, 0px));
 }
 .mintbot-thread { --msg-user-bg: #C8DDE2; --msg-user-text: #243C47; }
 [data-theme="dark"] .mintbot-thread { --msg-user-bg: #304D5C; --msg-user-text: #f6fafe; }
@@ -103,8 +109,8 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .mintbot-reply-row:has(> .mintbot-reply-bubble > .mibo-own-reaction) {
   margin-block-start: 16px;
 }
-.mintbot-read-receipt { color: var(--color-text-secondary); font-size: var(--text-11); line-height: 1.2; }
-.mintbot-topic-caption { display:flex; align-items:center; gap:var(--s2); max-width:70%; color:var(--color-text-secondary); font-size:var(--text-xs); cursor:pointer; }
+.mintbot-read-receipt { color: var(--color-text-secondary); font-size: var(--text-code); line-height: 1.2; }
+.mintbot-topic-caption { display:flex; align-items:center; gap:var(--s2); max-width:70%; color:var(--color-text-secondary); font-size:var(--text-caption); cursor:pointer; }
 .mintbot-topic-caption span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .mintbot-topic-caption:hover { color:var(--color-text-primary); }
 .mintbot-thread { --mibo-badge-size:25px; --mibo-badge-offset:calc(var(--mibo-badge-size) / -2); }
@@ -151,18 +157,18 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 .msg-assistant-identity.mintbot-reply-identity { max-width: 100%; align-items: flex-end; }
 .mintbot-chat-avatar { display: grid; flex: none; padding: 0; border: 0; background: transparent; border-radius: var(--radius-lg); cursor: pointer; }
 .mintbot-chat-avatar .mintbot-uploaded-portrait { border-radius: inherit; }
-.mintbot-reply-identity > span:last-child { line-height: 1.12; }
-.mintbot-reply-identity > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mintbot-reply-identity > span { line-height: 1.12; }
+.mintbot-reply-identity > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mintbot-reply-row { display: flex; align-items: center; gap: var(--s2); width: 100%; }
 .mintbot-reply-bubble {
   flex: 0 0 80%;
   min-width: 0;
-  padding: 6px 14px;
-  border-radius: var(--radius-lg);
-  border-end-start-radius: var(--radius-sm);
   overflow-wrap: anywhere;
 }
-.mintbot-quoted { display:flex; align-items:center; gap:var(--s2); color:var(--color-text-secondary); font-size:var(--text-sm); }
+/* Markdown HTML is wrapped once inside .prose. Trim just the outer block edges. */
+.mintbot-reply-body .prose > :first-child > :first-child { margin-block-start: 0; }
+.mintbot-reply-body .prose > :last-child > :last-child { margin-block-end: 0; }
+.mintbot-quoted { display:flex; align-items:center; gap:var(--s2); color:var(--color-text-secondary); font-size:var(--text-detail); }
 .mintbot-quoted span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .mintbot-reply-actions { display:flex; align-items:center; gap:var(--s1); flex: none; }
 .mintbot-hover-actions { display: flex; align-items: center; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 120ms ease; }
@@ -192,7 +198,9 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
   scrollbar-width: none;
 }
 :is(.mintbot-user-row .msg-bubble-user, .mintbot-reply-body) pre::-webkit-scrollbar { display: none; }
-.mintbot-compose { position: relative; flex: none; padding-bottom: calc(clamp(12px, 3vh, 26px) + var(--chat-composer-lift)); }
+.mintbot-compose { position: relative; z-index: 1; flex: none; pointer-events: none; padding-bottom: calc(clamp(12px, 3vh, 26px) + var(--chat-composer-lift)); }
+/* Transparent surrounding space does not intercept scroll or text selection. */
+.mintbot-compose > * { pointer-events: auto; }
 .mintbot-compose:has(.voice-input-controls[data-phase="recording"]) > .mintbot-compose-draft,
 .mintbot-card:has(.voice-input-controls[data-phase="recording"]) > :is(.mintbot-add-attachment,.chat-input) { display: none; }
 .mintbot-card:has(.voice-input-controls[data-phase="recording"]) > .composer-send-controls { align-self: center; }
@@ -301,6 +309,20 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
   background: var(--color-surface-hover);
 }
 
+.mintbot-compose .mintbot-add-attachment {
+  flex-basis: 26px;
+  width: 26px;
+  height: 26px;
+  margin-block-end: 3px;
+}
+[data-theme="dark"] .mintbot-compose .mintbot-add-attachment {
+  color: var(--color-text-primary);
+  background: var(--surface-pressed);
+}
+[data-theme="dark"] .mintbot-compose .mintbot-add-attachment:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--color-text-primary) 16%, var(--surface-pressed));
+}
+
 .mintbot-link-hint {
   margin: 8px 20px 0;
   padding: 10px 12px;
@@ -321,19 +343,6 @@ html[data-platform="win32"] .mintbot-header.tabbar-v3 { padding-inline-end: var(
 
 /* The embedded toolbar sits alongside the app sidebar, not below another caption bar. */
 .mibo-embedded-slot .mintbot-header.tabbar-v3 { height:40px;min-height:40px;padding:var(--s1) var(--s4); }
-/* The Windows caption buttons retain their own draggable title row. The action row
-   participates in layout: widening the live timer does not collide with system controls. */
-html[data-platform="win32"] .mibo-embedded-slot .mintbot-header.tabbar-v3 {
-  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(28px,auto);
-  grid-auto-rows:minmax(36px,auto); align-content:start; align-items:center;
-  min-height:32px; height:auto; gap:0; padding:0;
-}
-html[data-platform="win32"] .mibo-embedded-slot .mintbot-header > .window-controls {
-  position:static; grid-area:1/1; justify-self:end; align-self:start;
-}
-html[data-platform="win32"] .mibo-embedded-slot .mintbot-header-actions {
-  grid-area:2/1; justify-self:end; margin-inline:var(--s4); max-width:calc(100% - 2 * var(--s4));
-}
 .mibo-embedded-slot .mintbot-header-actions {align-items:center;gap:var(--s1);}
 
 /* Chat-local notes: same raised surface, coloured spine and compact header as Mint notes. */
@@ -343,7 +352,7 @@ html[data-platform="win32"] .mibo-embedded-slot .mintbot-header-actions {
 .mintbot-user-row>.mintbot-quote-action{align-self:flex-end}
 .mintbot-user-row .mintbot-quote-action{visibility:hidden;pointer-events:none}
 .mintbot-user-row:hover .mintbot-quote-action,.mintbot-user-row:has(:focus-visible) .mintbot-quote-action{opacity:1;visibility:visible;pointer-events:auto}
-.mintbot-quote-source{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;font-size:.78rem;color:var(--color-text-secondary);border-inline-start:2px solid var(--color-border-light);padding-inline:.5rem}
+.mintbot-quote-source{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;font-size:var(--text-caption);color:var(--color-text-secondary);border-inline-start:2px solid var(--color-border-light);padding-inline:.5rem}
 
 .mibo-agent-trigger{position:relative}.mibo-agent-trigger>svg{width:18px;height:18px}
 .mibo-agent-count{position:absolute;right:-2px;top:0;line-height:1;min-width:12px;padding:1px 2px;border-radius:6px;background:var(--color-accent);color:var(--color-text-inverse);font-size:9px}
@@ -433,7 +442,6 @@ html[data-platform="win32"] .mibo-embedded-slot .mintbot-header-actions {
 .mibo-ext-help { font-size: var(--text-xs); color: var(--color-text-secondary); }
 .mibo-more-grid button:disabled { opacity: .65; }
 .mintbot-paper-navigation { display: flex; align-items: center; gap: var(--s2); font-size: var(--text-sm); font-weight: 600; }
-html[data-platform="win32"] .mibo-embedded-slot .mintbot-paper-navigation {grid-area:2/1;justify-self:start;margin-inline-start:var(--s4)}
 
 .mibo-network-help {
   display:inline-flex; align-items:center; gap:6px; width:fit-content; padding:6px 8px;

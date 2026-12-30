@@ -7,7 +7,7 @@ import { Modal } from "./Modal";
 /**
  * 通用确认对话框（替换 window.confirm）。
  * promise-based：`confirmDialog({...})` 返回 Promise<boolean>，确认/取消后 resolve。
- * 样式复用项目弹窗 token（对齐 CompactionDialog / PermissionPrompt 的遮罩与卡片）。
+ * 样式复用项目弹窗 token（对齐 PermissionPrompt 的遮罩与卡片）。
  * 并发调用（如权限确认卡还开着时点编辑发送）**排队**，前一个关掉后依次弹出——曾经的「直接
  * resolve(false)」在调用方看来与「用户取消」完全一样，表现为「点了没反应」（编辑那条链路就踩过）。
  * 确认按钮三种观感（按钮一律不描边——本项目弹窗基调是无边框，层级靠底色与文字色）：

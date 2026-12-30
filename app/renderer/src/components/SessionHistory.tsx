@@ -241,7 +241,7 @@ export function SessionHistory({
       ) : sessions.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-text-secondary text-sm">{uiText("ui.SessionHistory.noConversations")}</div>
       ) : (
-        <div className="flex-1 overflow-y-auto">
+        <div className="sb-session-history flex-1 overflow-y-auto">
           {pinned.length > 0 && (
             <div>
               <div className="px-3 py-1.5 text-[length:var(--text-11)] sb-group-title font-medium">{uiText("ui.SessionHistory.pinned")}</div>
@@ -358,7 +358,7 @@ function SessionItemRow({ session, stamp, active, editingId, editTitle, onSelect
       {isArchived && (
         <Clock className="w-3.5 h-3.5 shrink-0 mr-2 text-text-muted" aria-hidden="true" />
       )}
-      <span className="flex-1 min-w-0 truncate">{session.title}</span>
+      <span className="sb-session-title flex-1 min-w-0 overflow-hidden whitespace-nowrap"><span>{session.title}</span></span>
       {running || background ? <LoaderCircle role="img" aria-label={uiText("ui.SessionHistory.running")}
         className="w-3.5 h-3.5 shrink-0 text-accent motion-safe:animate-spin" /> : completed && (
         <span className="grid w-3.5 h-3.5 shrink-0 place-items-center" role="img" aria-label={uiText("ui.SessionHistory.completed")} data-em-tooltip={uiText("ui.SessionHistory.completed")}>

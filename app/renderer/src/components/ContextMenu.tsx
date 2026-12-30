@@ -7,6 +7,7 @@ export interface ContextMenuItem {
   icon?: ReactNode;
   disabled?: boolean;
   separatorBefore?: boolean;
+  shortcut?: string;
   danger?: boolean;
   onClick: () => void;
 }
@@ -16,6 +17,7 @@ export interface ContextMenuData {
   y: number;
   items: ContextMenuItem[];
   anchor?: HTMLElement;
+  align?: "start" | "end";
 }
 
 export function contextMenuPosition(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number) {
@@ -43,7 +45,7 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = true
       if (!rect) return;
       const anchor = menu.anchor?.getBoundingClientRect();
       if (anchor && (anchor.bottom < 0 || anchor.top > window.innerHeight || !menu.anchor?.isConnected)) {onClose(); return;}
-      const x = anchor ? anchor.right - rect.width : menu.x;
+      const x = anchor ? (menu.align === "start" ? anchor.left : anchor.right - rect.width) : menu.x;
       const y = anchor ? (anchor.bottom + 5 + rect.height <= window.innerHeight ? anchor.bottom + 5 : anchor.top - rect.height - 5) : menu.y;
       setPosition(contextMenuPosition(x, y, rect.width, rect.height, window.innerWidth, window.innerHeight));
     };
@@ -102,10 +104,12 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = true
           role={keyboard ? "menuitem" : undefined}
           aria-disabled={item.disabled || undefined}
           data-danger={item.danger || undefined}
+          data-separator-before={item.separatorBefore || undefined}
           className={`w-full flex items-center px-3 py-1.5 text-xs transition-colors text-left ${item.disabled ? "text-text-muted" : item.danger ? "text-danger" : "text-text-primary"}`}
           onClick={() => { if (!item.disabled) { onClose("select"); item.onClick(); } }}
         >
           {item.icon && <span className="em-menu-icon" aria-hidden="true">{item.icon}</span>}{appText(item.label)}
+          {item.shortcut && <span className="ms-auto ps-6 text-text-secondary">{item.shortcut}</span>}
         </button>
       ))}
     </div>

@@ -16,11 +16,6 @@
   },
   {
     "file": "app/renderer/src/components/ChatPanel.tsx",
-    "text": "请总结当前会话的全部内容，并写一份交接提示词（包含项目状态、已完成的工作、当前进度、遇到的问题、下一步计划），以便在新会话中继续工作。请直接输出交接提示词内容，使用用户所用的语言。",
-    "reason": "Stable context-edit action identifier or legacy status discriminator"
-  },
-  {
-    "file": "app/renderer/src/components/ChatPanel.tsx",
     "text": "恢复进上下文",
     "reason": "Stable context-edit action identifier or legacy status discriminator"
   },

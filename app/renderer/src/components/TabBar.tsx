@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { t } from "../lib/i18n";
 import { useTabStore } from "../stores/tab-store";
 import { useDelegationStore } from "../stores/delegation-store";
-import { WindowControls } from "./WindowControls";
 import { confirmDialog } from "./ui/ConfirmDialog";
 
 /** 关闭提醒判定:回合流式 ∪ 委派运行中 ∪ 后台 shell 运行中(按 sessionId 过滤) */
@@ -33,7 +32,7 @@ function runningHint(
   return t("tabs.closeConfirm");
 }
 
-export function TabBar(): JSX.Element | null {
+export function TabBar(): JSX.Element {
   const { t } = useTranslation();
   const tabs = useTabStore((s) => s.tabs);
   const activeTabId = useTabStore((s) => s.activeTabId);
@@ -44,20 +43,18 @@ export function TabBar(): JSX.Element | null {
   const agentTasks = useDelegationStore((s) => s.agentTasks);
   const shellTasks = useDelegationStore((s) => s.shellTasks);
 
-  // 无"真实 tab"(chat 已有 sessionId 或 file tab)时隐藏 tab 条:
-  // 初始空会话 tab 无 sessionId——它是一个特殊会话页,但此时不显示标签是刻意设计(避免空壳标签)；
-  // 发送后 sessionId 绑定,标签自动出现。
-  // 空 tab 时仍渲染空拖拽条（min-height 40px）：窗口顶部需要可拖拽区域
-  const hasRealTabs = useTabStore((s) => s.tabs.some((t) => (t.type === "chat" && t.sessionId) || t.type === "file"));
-  if (!hasRealTabs) return (
-    <div className="tabbar-v3">
-      <WindowControls />
-    </div>
-  );
+  const activeTab = tabs.find(tab => tab.id === activeTabId);
+  if (activeTab?.type === "chat") {
+    const title = activeTab.titleKey ? t(activeTab.titleKey) : activeTab.title;
+    return (
+      <header className="chat-session-header">
+        <h1 className="chat-session-title" title={title}><span>{title}</span></h1>
+      </header>
+    );
+  }
 
   return (
     <div className="tabbar-v3">
-      <WindowControls />
       {tabs.map((tab, i) => {
         const isActive = tab.id === activeTabId;
         return (

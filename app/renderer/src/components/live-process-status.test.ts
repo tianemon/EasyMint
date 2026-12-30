@@ -45,11 +45,11 @@ it("uses the latest live action as the only process header and opens that same s
  expect(container.querySelector("button.statusbar")?.textContent).toContain("git diff");
  expect(container.querySelector("button.statusbar")?.getAttribute("aria-expanded")).toBe("true");
 });
-it("keeps only prose and one live control across tool, reasoning and child notification boundaries",async()=>{
+it("hides the status during prose and restores the live control when work resumes",async()=>{
  const before=[text("first body"),call("a","npm test"),result("a"),text("second body")];
- useStatusStore.getState().pushSignal("live","request","responding");await render(before);
- expect(container.querySelectorAll(".execution-process-toggle")).toHaveLength(1);
- expect(container.textContent).toMatch(/first body.*second body.*responding/s);
+ useStatusStore.getState().pushSignal("live","request","");await render(before);
+ expect(container.querySelector(".statusbar")).toBeNull();
+ expect(container.textContent).toMatch(/first body.*second body/s);
  expect(container.textContent).not.toContain("运行命令");
  const messages:ChatMessage[]=[message(before),{id:2,role:"user",customType:"system_message",details:{kind:"delegation",startsExecution:false},timestamp:2},
    {...message([{kind:"thinking",text:"private step",timestamp:3},call("b","git diff")]),id:3}];

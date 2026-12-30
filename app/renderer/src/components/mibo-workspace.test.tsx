@@ -73,7 +73,15 @@ it("removes project tabs from the visible and keyboard surfaces while MiBo prese
     expect(main.hidden).toBe(false);expect(main.hasAttribute("inert")).toBe(false);expect(strip.querySelector(".active")?.textContent).toContain("two.md");
     expect(host.querySelector("input")).toBe(editor);expect(editor.value).toBe("unsaved");
     await act(async()=>show(true));await act(async()=>host.querySelector<HTMLButtonElement>("#session")!.click());
-    expect(strip.querySelector(".active")?.textContent).toContain("First");expect(titles()).toEqual(["First","two.md"]);expect(main.hidden).toBe(false);
+    expect(main.hidden).toBe(false);
+    expect(main.querySelector(".chat-session-title")?.textContent).toBe("First");
+    expect(main.querySelector(".tabbar-v3, .tab-close-v3")).toBeNull();
+    expect(useTabStore.getState().tabs.map(tab=>tab.id)).toEqual(["one","two"]);
+    await act(async()=>useTabStore.getState().updateTab("one",{title:"Renamed"}));
+    expect(main.querySelector(".chat-session-title")?.textContent).toBe("Renamed");
+    await act(async()=>useTabStore.getState().setActiveTab("two"));
+    expect(main.querySelector(".active .tab-close-v3")).not.toBeNull();
+    expect(editor.value).toBe("unsaved");
   }finally{await act(async()=>root.unmount());host.remove();useTabStore.setState(previous);useTabStore.persist.setOptions({storage:previousStorage});Object.assign(window,{electronAPI:before});vi.unstubAllGlobals();}
 });
 

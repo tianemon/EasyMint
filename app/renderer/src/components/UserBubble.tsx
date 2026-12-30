@@ -89,7 +89,7 @@ export function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdi
       )}
       {hasAttachments && <UserMessageAttachments files={msg.attaches!} onPreview={onViewImage} />}
       {(isEditing || msg.text) && (
-        <div className={`msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] overflow-hidden min-w-0 max-w-full [overflow-wrap:anywhere]${hasAttachments ? " mt-2" : ""}`}>
+        <div className={`msg-bubble-user overflow-hidden min-w-0 max-w-full [overflow-wrap:anywhere]${hasAttachments ? " mt-2" : ""}`}>
         {isEditing ? (
           /* 编辑框宽高都跟文字走：field-sizing:content 让 textarea 按内容自撑（宽短则窄、高按实际行数），
              max-w-full 受外层 60% 钳制，高度封顶 12 行与展示态 UserMessageText 同规格 */

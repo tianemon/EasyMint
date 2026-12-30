@@ -2,6 +2,7 @@ import { LinkBrowser } from "./components/LinkBrowser";
 import { MiBoWorkspaceRoot } from "./components/MiBoWorkspace";
 import { MiBoMobilePairRequestModal } from "./components/settings/MiBoMobilePairRequestModal";
 import { DialogCloseButton } from "./components/ui/DialogCloseButton";
+import { ApplicationAboutDialog } from "./components/settings/AboutTab";
 import { appMessage } from "./lib/i18n";
 import { appText } from "./lib/i18n";
 import { uiText, useUiLocale } from "./lib/i18n";
@@ -197,6 +198,7 @@ export function App(): JSX.Element {
         <MobilePairRequestModal />
         {/* 全局确认框与轻提示（替换 window.confirm / window.alert 的系统弹窗） */}
         <ConfirmHost />
+        <ApplicationAboutDialog />
         <CloseToTrayPrompt />
         <PiExtensionPromptHost />
         <ToastHost />

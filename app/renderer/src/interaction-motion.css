@@ -9,12 +9,30 @@
 }
 .chat-fold { transition-timing-function: cubic-bezier(.2,.7,.2,1); }
 .sb-dropdown.open,.permission-mode-menu,.em-menu-enter,[data-context-menu] {
-  animation: em-menu-enter 140ms cubic-bezier(.2,.7,.2,1) both;
+  animation: em-menu-enter var(--anim-fast) var(--ease-enter) both;
 }
 @keyframes em-menu-enter {
   from { opacity: 0; translate: 0 4px; }
   to { opacity: 1; translate: 0 0; }
 }
+/* The one-shot user-send background changes width independently of the
+   text. A pseudo-element on the row avoids the bubble's overflow clip, and
+   disappears as soon as its corresponding compositor animation finishes. */
+.em-sent-morph { position: relative; isolation: isolate; }
+.em-sent-morph .em-sent-morph-body { background: transparent !important; box-shadow: none !important; }
+.em-sent-morph::after {
+  content: ""; position: absolute; pointer-events: none; z-index: -1;
+  left: var(--sent-ghost-left); top: var(--sent-ghost-top);
+  width: var(--sent-ghost-width); height: var(--sent-ghost-height);
+  background: var(--sent-ghost-fill); box-shadow: var(--sent-ghost-shadow);
+  border-radius: var(--sent-ghost-radius); transform-origin: top left;
+  animation: em-sent-background 150ms var(--ease-enter) both;
+}
+@keyframes em-sent-background {
+  from { transform: translate(var(--sent-ghost-dx), var(--sent-ghost-dy)) scale(var(--sent-ghost-sx), var(--sent-ghost-sy)); border-radius: 0; }
+  to { transform: none; border-radius: var(--sent-ghost-radius); }
+}
+@media (prefers-reduced-motion: reduce) { .em-sent-morph::after { animation: none; } }
 .msg-avatar-spacer { width: 40px; height: 40px; flex-shrink: 0; }
 .msg-avatar-spacer.is-agent { width: 34px; height: 34px; }
 /* Reserve the existing heading line, so finishing a stream never shifts the text beneath it. */
@@ -68,6 +86,9 @@
   padding-inline: var(--chat-message-padding-start) var(--chat-message-padding-end);
   padding-block: var(--chat-block-gap) 0;
 }
+/* In project chat the assistant identity, body and cards align with the
+   composer outer edge rather than its padded text field. Asset rails retain their narrower inset. */
+.project-chat-area .chat-message-content { --chat-assistant-padding: var(--s8); }
 .chat-flow-row { display: flex; flex-direction: column; gap: var(--chat-block-gap); padding-bottom: var(--chat-block-gap); }
 .assistant-flow, .assistant-content-flow, .completed-execution, .execution-transcript { display: flex; flex-direction: column; gap: var(--chat-block-gap); min-width: 0; }
 .assistant-flow:empty, .assistant-content-flow:empty { display: none; }
@@ -106,7 +127,7 @@
 .bubble-actions { display: flex; align-items: center; justify-content: flex-start; min-width: 0; }
 .bubble-actions-user { justify-content: flex-end; }
 .bubble-actions-controls { display: flex; align-items: center; flex-shrink: 0; gap: 6px; }
-.message-time { color: var(--color-text-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.message-time { color: var(--color-text-muted); font-size: var(--text-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bubble-actions-with-meta {
   width: 100%;
   justify-content: space-between;
@@ -183,6 +204,9 @@
 
 /* The current segment is one live status disclosure at the transcript tail. */
 .execution-live-process { margin-inline: var(--chat-content-inset); padding-inline: var(--s4); min-width: 0; }
+/* 正文输出时状态按钮隐藏，已展开的过程详情也随之收起。 */
+.execution-live-process:not(:has(> .execution-process > .statusbar)) { display: none; }
+.project-chat-area .execution-live-process { padding-inline-start: 0; }
 .execution-process > .statusbar.execution-process-toggle {
   width: 100%; margin: 0; padding: 0; border: 0;
 }

@@ -33,6 +33,7 @@ import { waitForAbortSettlement, settleSessionIdle } from "./abort-settlement";
 import { getConversationConfig, conversationPromptBlocks } from "./system-prompt-manager";
 import { UI_DESIGN_MODE_ID, type OutputMode } from "../../shared/collaboration";
 import { getActiveModel } from "./pi-init";
+import { clearChatCompactionRequest, requestChatCompaction } from "./chat-compaction";
 import { getNativeConfig } from "./native-config";
 import {resolveMintBotModel} from "./mintbot-model";
 import { createPiSession, resumePiSession, listPiSessions, getPiSessionDir, disposePiSession } from "./pi-session";
@@ -82,6 +83,7 @@ import { readSessionImageStats, type SessionImageStatsCache } from "./session-im
 import type { Model } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { renameSession, hasCustomTitle, readTitles } from "./session-service";
+import { createConversationTitleTool } from "./conversation-title-tool";
 import { findProjectSessionDraft, removeProjectSessionDraft } from "./project-session-drafts";
 import { buildProjectEnvSection, PERMISSION_RULES_PROMPT } from "./prompt-sections";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
@@ -149,7 +151,8 @@ interface ActiveChat {
   /** 本会话使用的供应商（查「按模型思考等级」用；缺省时按模型名全局匹配） */
   provider?: string;
   agentType?: "mint" | "designer";
-  firstUserMessage: string;
+  initialTitle?: ReturnType<typeof createConversationTitleTool>;
+  systemTitle?: string;
   assistantUuid: string;
   eventBuffer: PiChatEvent[];
   /** 按需激活的历史操作会话（压缩/撤回/移出上下文；无工具/系统提示）——发消息时需重建 */
@@ -964,9 +967,7 @@ export class AgentService {
     this.setPromptRunning(sessionId, true, chat);
     this.memory?.frontActivity();
 
-    // 回合内节流上报使用率:长工具回合(连续几十次工具调用)内上下文可能暴涨(工具结果大),
-    // 只在回合结束上报会错过 EM 弹窗阈值 → SDK 兜底(98%)直接压缩,用户感知"跳过阈值"。
-    // 5s 节流:回合内频繁流式事件不刷屏,回合结束的成功/错误路径仍各自强制上报
+    // Frontend usage is for display only. Pi evaluates compaction before each request.
     let lastCtxReport = 0;
     const reportCtxThrottled = () => {
       const now = Date.now();
@@ -1057,6 +1058,7 @@ export class AgentService {
       ({ result, error }) => { pendingResult = result; pendingError = error; });
     const unsub = session.subscribe((event: AgentSessionEvent) => {
       try {
+        if (event.type === "agent_end") chat?.initialTitle?.close();
         // Pi replaces images with placeholders for a text-only model. Record
         // this alongside the original blocks so reopening cannot claim they
         // were viewed; the attachment itself stays available in the transcript.
@@ -1065,9 +1067,11 @@ export class AgentService {
           (event.message as typeof event.message & { emImageInputOmitted?: boolean }).emImageInputOmitted = true;
         }
         if (event.type === "message_start" && event.message.role === "user") {
+          chat?.initialTitle?.onUserMessage();
           this.deliverNativeFollowUp(sessionId, chatId, session.getFollowUpMessages().length);
         }
         entryTracker.observe(event);
+        if (event.type === "compaction_start") clearChatCompactionRequest(session);
         bridge(event);
 
         // 首次请求输入体量的观测埋点：只记数量，不记提示词与参数内容。
@@ -1108,13 +1112,11 @@ export class AgentService {
 
         // ── 压缩追踪 ──
         if (chat && event.type === "compaction_end") {
-          if (!event.aborted && !event.willRetry) {
+          if (!event.aborted && event.result && !event.errorMessage) {
             chat.compactCount++;
             console.log(`[agent] compact #${chat.compactCount}: chatId=${chatId}`);
           }
           this.broadcastPostCompactionUsage(chat, event.result?.estimatedTokensAfter);
-          // 摘要卡不在这里处理：实时展示走 event-bridge 的 compacted 事件（带展示文本），
-          // 重开会话时从落盘的 compaction 条目重建——两条路共一份文本，不再另注入一条进模型上下文
         }
       } catch (e) {
         console.error("[agent] bridge error:", e);
@@ -1171,16 +1173,14 @@ export class AgentService {
           }
         }, 500);
 
-        // ── 自动标题：新会话首轮完成后从用户原文提取标题 ──
-        // (系统消息作为首条时 firstUserMessage 已置空,不生成标题)
-        if (chat && chat.firstUserMessage) {
-          const firstMsg = chat.firstUserMessage;
-          chat.firstUserMessage = "";
+        // Pi does not include custom system messages in its first-message preview.
+        if (chat?.systemTitle) {
+          const title = chat.systemTitle;
+          chat.systemTitle = undefined;
           // Naming is post-run metadata work: it must not keep the host busy after
           // the UI receives exit, or turn a completed model run into a failed one.
           void hasCustomTitle(sessionId, chat.projectPath).then(isNamed => {
             if (isNamed) return;
-            const title = firstMsg.length > 15 ? firstMsg.slice(0, 15) + "…" : firstMsg;
             return renameSession(sessionId, title, chat.projectPath);
           }).catch(e => { console.warn(`[agent] 自动命名未落盘：session=${sessionId}`, e); });
         }
@@ -1215,7 +1215,7 @@ export class AgentService {
       emitEvent({ type: "turn_end", sessionId, chatId,
         outcome: promptAbortSignal?.aborted || classifyApiError(raw).code === "stopped" ? "cancelled" : "failed" });
       broadcast("agent:exit", { runId: chatId, sessionId, code: -1 });
-      // 错误/超时/中断回合也刷新使用率——否则 ctxPct 停留旧值,EM 弹窗可能漏触发
+      // Refresh context usage even when a prompt ends with an error or cancellation.
       // (error 回合无 usage → getContextUsage 估算,至少让前端看到当前口径)
       setTimeout(() => {
         const usage = session.getContextUsage();
@@ -1230,6 +1230,9 @@ export class AgentService {
       }, 500);
       return false;
     } finally {
+      chat?.initialTitle?.close();
+      if (chat) chat.initialTitle = undefined;
+      clearChatCompactionRequest(session);
       await finishChangeRun();
       unsub();
       fileRun?.release();
@@ -2318,6 +2321,7 @@ export class AgentService {
 
       // 新会话用临时 ID（子代理工具绑定它），真实 sessionId 在 createPiSession 返回后更新
       const newSessionId = randomUUID();
+      const initialTitle = !resumeSessionId && !systemPayload ? createConversationTitleTool() : undefined;
       writeCache(resumeSessionId ?? newSessionId, { collaborationModeIds: modeIds, ...(resumeSessionId ? { collaborationModesLocked: true } : draftOutputMode ? { outputMode: draftOutputMode } : {}) });
       let lastPromptWarning: string | undefined;
       const getConversationSettings = () => {
@@ -2442,6 +2446,7 @@ export class AgentService {
           }
           return createPiSession({
             creationKind: systemPayload?.details.kind,
+            initialTitleTool: initialTitle?.tool,
             cwd: resolvedPath,
             agentDir: this.getAgentDir(),
             model: piModel ?? undefined,
@@ -2510,11 +2515,10 @@ export class AgentService {
           abortController: new AbortController(),
           projectPath: resolvedPath,
           agentType: undefined,
-          // 系统消息(custom payload)作为首条时,用 kind 中文标签作标题——
-          // SDK 的 buildSessionInfo 过滤 custom 角色消息,不兜底会显示 "(no messages)"
-          firstUserMessage: systemPayload
+          initialTitle,
+          systemTitle: systemPayload && !resumeSessionId
             ? (SYSTEM_KIND_TITLES[systemPayload.details.kind as string] ?? "系统消息")
-            : message,
+            : undefined,
           assistantUuid: randomUUID(),
           eventBuffer: [],
           compactCount: 0,
@@ -2530,6 +2534,7 @@ export class AgentService {
           }
         }
 
+        initialTitle?.bind(session);
         this.activeChats.set(chatId, created);
         return created;
       });
@@ -3069,7 +3074,10 @@ export class AgentService {
 
   onSessionRenamed(sessionId: string): void {
     const chat = this.findActiveChat(sessionId);
-    if (chat) chat.firstUserMessage = "";
+    if (chat) {
+      chat.initialTitle?.close();
+      chat.systemTitle = undefined;
+    }
   }
 
   /** 获取会话统计（token 消耗、费用等）——活跃会话走内存，磁盘会话直接读 JSONL */
@@ -3549,7 +3557,6 @@ export class AgentService {
       abortController: new AbortController(),
       projectPath,
       currentModel: cached?.model,
-      firstUserMessage: "",
       assistantUuid: randomUUID(),
       eventBuffer: [],
       compactCount: 0,
@@ -3563,14 +3570,16 @@ export class AgentService {
   async compact(sessionId: string, instructions?: string): Promise<void> {
     const chat = this.findActiveChat(sessionId);
     console.log(`[compact] sessionId=${sessionId} chat=${!!chat} session=${!!chat?.session}`);
-    if (!chat?.session) {
-      console.error(`[compact] 未找到活跃会话: ${sessionId}（activeChats=${this.activeChats.size}）`);
-      return;
-    }
-    // Pi 手动压缩会先 abort，不能让已过期的倒计时打断刚开始的回合。
-    if (this.activePromptSessions.has(chat.sessionId)) throw new Error("当前回答尚未结束，请稍后再整理");
+    if (!chat?.session) throw new Error("未找到活跃会话，请重新打开会话后再试");
     if (this.startingSessions.has(sessionId) || this.startingSessions.has(chat.sessionId) || this.mutatingSessions.has(chat.sessionId) || chat.session.isCompacting) {
       throw new Error("会话正在处理另一项操作，请稍后重试");
+    }
+    if (this.activePromptSessions.has(chat.sessionId)) {
+      // The SDK's idle-only compact() aborts a live prompt. Let the loop do it
+      // before its next request, even when the user is below the automatic limit.
+      if (instructions || !chat.session.model) throw new Error("当前回答尚未结束，请稍后再整理");
+      requestChatCompaction(chat.session);
+      return;
     }
     this.mutatingSessions.add(chat.sessionId);
     // sessionId 是远程通道的订阅过滤键（remote-terminal-service 按它判会话订阅），缺了会被丢弃
@@ -3587,7 +3596,6 @@ export class AgentService {
           // 前端蒙版消失且显示"已整理完毕",实际未压缩(用户感知"看似完成但没生效、无提示")
           if (!event.aborted && !event.errorMessage && event.result) {
             const summary = event.result.summary;
-            // 摘要卡实时显示：字段拼装与自动压缩路径共用（见 compactionCardFields）
             broadcast("agent:stream", {
               type: "compacted", sessionId, chatId: chat.chatId,
               summary,
@@ -3623,7 +3631,6 @@ export class AgentService {
       console.log(`[compact] 调用 SDK compact（chatId=${chat.chatId}）…`);
       await chat.session.compact(instructions);
       console.log(`[compact] SDK compact 返回（chatId=${chat.chatId}）`);
-      // 成功路径:SDK 内部发 compaction_end → 桥接/订阅广播 compacted（带摘要卡展示文本）
     } catch (e) {
       const errMsg = (e as Error).message;
       // 仅停止旧会话的等待发生在 SDK 压缩前，SDK 自身的错误由事件桥转发。

@@ -7,6 +7,7 @@ import { appText,uiText, useUiLocale } from "../lib/i18n";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Sidebar } from "../components/Sidebar";
+import { WorkspaceShell } from "../components/WorkspaceShell";
 import type { OpenSession } from "../components/SessionSearchDialog";
 import { TabBar } from "../components/TabBar";
 import { ChatPanel } from "../components/ChatPanel";
@@ -422,7 +423,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
 
   return (
     <AssetWorkspace key={projectId} root={projectPath} onSource={handleSessionClick} draftTab={activeTabId ?? undefined} session={tabs.find(tab => tab.id === activeTabId)?.sessionId}>
-    <div className="shell-v3" data-mibo-open={miBoOpen||undefined} data-settings-open={showSettings||undefined}>
+    <WorkspaceShell miBoOpen={miBoOpen} settingsOpen={showSettings}>
       <Sidebar
         projectPath={projectPath}
         projectId={projectId!}
@@ -717,7 +718,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
           }}
         />
       )}
-    </div>
+    </WorkspaceShell>
     </AssetWorkspace>
   );
 }

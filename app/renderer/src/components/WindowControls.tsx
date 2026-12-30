@@ -2,8 +2,7 @@ import { Copy, Minus, Square, X } from "lucide-react";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { useEffect, useState } from "react";
 
-/** Windows 自绘窗口按钮（最小化/最大化/关闭）——仅 win32 渲染，主题跟随 CSS 变量；
-    位置与 TabBar 右侧预留（padding-right 120px）对齐 */
+/** 工作区在 Windows 顶栏只渲染一组窗口按钮。独立窗口可以额外启用 Linux 按钮。 */
 export function WindowControls({ includeLinux = false }: { includeLinux?: boolean } = {}): JSX.Element | null {
   useUiLocale();
   const platform = window.electronAPI?.platform;

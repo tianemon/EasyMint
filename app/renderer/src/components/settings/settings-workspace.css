@@ -7,6 +7,12 @@
   grid-template-columns: var(--settings-rail) minmax(0,1fr); grid-template-rows: 32px minmax(0,1fr);
   min-width: 0; min-height: 0; overflow: hidden; color: var(--color-text-primary); background: var(--settings-main-fill);
 }
+html[data-platform="darwin"] .shell-v3 > .em-settings-workspace {
+  grid-template-rows: var(--chat-header-height) minmax(0,1fr);
+}
+html[data-platform="win32"] .shell-v3 > .em-settings-workspace {
+  grid-template-rows: 0 minmax(0,1fr);
+}
 .em-settings-chrome {
   grid-column: 1/-1; -webkit-app-region: drag;
   background: linear-gradient(to right,var(--settings-rail-fill) var(--settings-rail),var(--settings-main-fill) var(--settings-rail));

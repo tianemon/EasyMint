@@ -193,6 +193,7 @@ html[data-platform="win32"] {
 :root {
   /* ── 阅读区字号缩放系数:由设置→界面 的「阅读字体」滑杆(90%~130%,默认100%)设置 ── */
   --chat-scale: 1;
+  --text-composer: calc(15px * var(--chat-scale));
   /* 阅读区语义字号:用户需要持续阅读的动态内容,全部随 --chat-scale 缩放并保持比例。
      覆盖范围:聊天消息正文/代码块/diff/思考过程/工具调用折叠 + 代码编辑器(Monaco) +
      Shell 输出/运行日志/子 Agent 过程输出 + 脚本编辑/提示词编辑 + 便签正文。
@@ -385,11 +386,14 @@ html[data-platform="win32"] {
   /* ── Spacing (4px grid) ──────────── */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px; --s8: 32px; --s12: 48px; --s16: 64px;
   --chat-base-inset: calc(var(--s16) + 75px);
+  --chat-card-radius: 18px;
+  --chat-text-inset: var(--s3);
   --chat-content-inset: var(--chat-base-inset);
   --chat-composer-lift: 0px;
 
   /* ── Animation ───────────────────── */
   --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-enter: cubic-bezier(.2,.7,.2,1);
   --anim-fast: 150ms;
   --anim-normal: 200ms;
   --anim-slow: 250ms;
@@ -559,7 +563,53 @@ html[data-platform="win32"] {
    ═══════════════════════════════════════════════════════ */
 
 /* ── Shell ─────────────────────────────────────── */
-.shell-v3 { --em-workspace-rail: 300px; display: flex; height: 100vh; overflow: hidden; }
+.shell-v3 {
+  --workspace-caption-height: 0px;
+  --chat-header-height: 40px;
+  position: relative; display: flex; height: 100vh; overflow: hidden;
+  padding-block-start: var(--workspace-caption-height); background: var(--surface-panel);
+}
+html[data-platform="win32"] .shell-v3 { --workspace-caption-height: 32px; }
+.workspace-caption {
+  position: absolute; inset: 0 0 auto; height: var(--workspace-caption-height);
+  display: flex; align-items: center; padding-inline: var(--s2) 120px;
+  -webkit-app-region: drag; user-select: none;
+}
+.workspace-menu { display: flex; align-items: center; height: 100%; -webkit-app-region: no-drag; }
+.workspace-menu > button {
+  height: calc(100% - 6px); padding-inline: var(--s2); font-size: var(--text-sm);
+  background: transparent; color: var(--color-text-secondary); cursor: default;
+  border-radius: var(--radius-md);
+}
+.workspace-menu > button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--color-text-primary); background-color: var(--surface-selected);
+}
+.workspace-menu > button[aria-expanded="true"] {
+  background-color: var(--surface-pressed);
+}
+.workspace-menu > [data-context-menu][data-anchored] {
+  --menu-inset: 5px;
+  min-width: min(216px, calc(100vw - 8px));
+  max-height: calc(100vh - var(--workspace-caption-height) - 10px);
+  padding: var(--menu-inset);
+  border-radius: calc(var(--radius-lg) + var(--menu-inset));
+  background-color: var(--surface-panel);
+  box-shadow: var(--surface-menu-shadow);
+  -webkit-app-region: no-drag;
+}
+.workspace-menu [role="menu"] > button {
+  padding: 7px 10px; border-radius: var(--radius-lg);
+  font-size: var(--text-sm); line-height: 1.4; color: var(--color-text-primary);
+}
+.workspace-menu [role="menu"] > button[data-separator-before] { margin-top: 6px; }
+.workspace-menu [role="menu"] > button:is(:hover, :focus-visible):not([aria-disabled]) {
+  background-color: var(--surface-selected);
+}
+.workspace-menu [role="menu"]:has(> button:hover) > button:focus-visible:not(:hover) {
+  background-color: transparent;
+}
+.workspace-caption .window-controls,
+.workspace-caption .window-controls button { height: 100%; }
 /* 页面上的普通控件用二级底色，容器内的控件继承三级底色。
    新容器使用 .em-panel，普通控件读取 --field-idle。挂在 body 下的菜单单独分层。 */
 .em-panel { background-color: var(--surface-panel); }
@@ -638,13 +688,26 @@ html[data-platform="win32"] {
 
 /* ── Sidebar ──────────────────────────────────── */
 .sidebar {
-  width: var(--em-workspace-rail, 300px); flex-shrink: 0; position: relative;
+  width: var(--em-workspace-rail, 300px);
+  flex-shrink: 0; position: relative;
   display: flex; flex-direction: column;
   background: var(--surface-panel);
   -webkit-app-region: drag;
   user-select: none; -webkit-user-select: none;
 }
 .sb-drag-strip { height: 35px; flex-shrink: 0; position: relative; }
+/* Keep the macOS traffic lights and drag strip clear of the resize handle. */
+html[data-platform="darwin"] .sb-drag-strip { height: var(--chat-header-height); }
+html[data-platform="darwin"] .sb-resizer { inset-block-start: var(--chat-header-height); }
+.sb-resizer {
+  position: absolute; inset-block: var(--workspace-caption-height) 0;
+  left: calc(var(--em-workspace-rail) - 6px); width: 9px; z-index: 1;
+  -webkit-app-region: no-drag; cursor: ew-resize; touch-action: none;
+}
+.sb-resizer:active::before {
+  content: ""; position: fixed; inset: 0; cursor: ew-resize;
+  -webkit-app-region: no-drag;
+}
 /* One-time hint anchored above the toolbox entry. */
 .mobile-connection-guide { position: absolute; z-index: var(--z-index-float); bottom: 56px; right: 12px; width: 264px; max-width: calc(100% - 24px);
   padding: 14px; border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent); border-radius: var(--radius-lg);
@@ -662,8 +725,7 @@ html[data-platform="win32"] {
 .window-controls { -webkit-app-region: no-drag; }
 /* 浮层/按钮位于窗口拖拽区(drag,如 TabBar)坐标上方时声明 no-drag,保证点击交互不被拖窗口拦截 */
 .no-drag { -webkit-app-region: no-drag; }
-/* Windows 自绘窗口按钮方案：拖拽区恢复与 macOS 一致的高度，保证布局观感统一 */
-html[data-platform="win32"] .sb-drag-strip { height: 35px; }
+html[data-platform="win32"] .sb-drag-strip { display: none; }
 
 .sb-project-area {
   display: flex; align-items: center; justify-content: space-between;
@@ -735,10 +797,16 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .sb-action-icon {
   display: grid;
   place-items: center;
+  place-content: center;
   flex: none;
   width: 28px;
   height: 32px;
 }
+/* 连同 MiBo 彩色头像的背景定位和裁切一起缩放，保留图标列的对齐。 */
+.sb-action-icon > *, .sb-foot-btn > svg {
+  zoom: var(--ui-scale);
+}
+.sb-action-icon > img { max-width: none; }
 .sb-action-label {
   min-width: 0;
   overflow: hidden;
@@ -969,6 +1037,13 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .sb-dropdown-div { margin: var(--s1) 0; height: 1px; background: var(--color-divider); }
 
 .sb-content { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 0 6px 0 var(--s3); -webkit-app-region: no-drag; }
+/* Reserve the fade depth so the final session can scroll fully into view. */
+.sb-session-history {
+  --history-fade: 32px;
+  padding-block-end: var(--history-fade);
+  scroll-padding-block-end: var(--history-fade);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--history-fade)), transparent);
+}
 /* Only fade the scrollable list. Release the last row as it reaches the footer. */
 @property --sb-bottom-fade {
   syntax: "<length>";
@@ -980,7 +1055,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
   to { --sb-bottom-fade: 0px; }
 }
 @supports (animation-timeline: scroll(self)) {
-  .sidebar .sb-content, .sidebar .sb-session-lists .overflow-y-auto {
+  .sidebar .sb-content:not(:has(> .sb-session-lists)) {
     mask-image: linear-gradient(to bottom, black calc(100% - var(--sb-bottom-fade)), transparent 100%);
     animation: sb-bottom-fade linear both;
     animation-timeline: scroll(self);
@@ -998,16 +1073,36 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 }
 .sb-item {
   display: flex; align-items: center; gap: var(--s2);
-  padding: var(--s2) var(--s3); border-radius: var(--radius-lg);
+  position: relative; isolation: isolate;
+  padding: var(--s2) var(--s3);
   font-size: var(--chat-list-size); color: var(--color-text-secondary); cursor: pointer;
   transition: all 120ms var(--ease-smooth);
   border: none; background: transparent; width: 100%; text-align: left;
 }
 .sb-item:hover { color: var(--color-text-primary); }
-.sb-item.active { background: var(--color-sidebar-active); color: var(--color-text-primary); }
+.sb-item.active { color: var(--color-text-primary); }
+/* Inset the highlight independently of the row's click target. */
+.sb-item::before {
+  content: ""; position: absolute; inset: 2px 0; z-index: -1; pointer-events: none;
+  border-radius: 12px;
+  transition: background-color 120ms var(--ease-smooth);
+}
+.sb-item.active::before { background-color: var(--color-sidebar-active); }
+.sb-session-title, .chat-session-title { container-type: scroll-state; text-overflow: clip; }
+:is(.sb-session-title, .chat-session-title) > span { display: block; }
+@container scroll-state(scrollable: right) {
+  :is(.sb-session-title, .chat-session-title) > span {
+    mask-image: linear-gradient(to left, transparent, #000 32px);
+  }
+}
 .sb-session-completed { width: 7px; height: 7px; border-radius: 50%; background: var(--color-success); }
 [data-theme="dark"] .sb-session-completed { background: var(--color-link); }
 .sb-item-meta { font-size: calc(var(--chat-list-size) - 4px); color: var(--color-text-muted); margin-left: auto; flex-shrink: 0; }
+
+/* Primary sidebar labels only: improve text contrast on Windows dark theme. */
+html[data-platform="win32"][data-theme="dark"] .sidebar :is(.sb-project-name-inner, .sb-action-label, .sb-item:not(.opacity-70) > span.truncate) {
+  color: #dedede;
+}
 
 /* ── Footer ───────────────────────────────────── */
 .sb-foot { padding: 6px var(--s4) var(--s2); display: flex; flex-direction: column; gap: var(--s1); -webkit-app-region: no-drag; }
@@ -1040,6 +1135,10 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 
 /* ── Main Area ────────────────────────────────── */
 .main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--surface-page); }
+.shell-v3 > :is(.main-area, .mibo-embedded-slot) {
+  border-start-start-radius: 14px; border-end-start-radius: 14px;
+  overflow: clip;
+}
 @property --chat-area-width {
   syntax: "<length>";
   inherits: true;
@@ -1055,8 +1154,9 @@ html[data-platform="win32"] :is(.project-chat-area, .mintbot-chat) {
    新增常规组件用 --chat-content-width，靠边距对齐时用 --chat-content-inset。 */
 :is(.project-chat-area, .mintbot-chat) > * {
   --chat-area-width: 100cqw;
-  /* 常规内容列使用原列宽的 90%。 */
-  --chat-content-width: max(0px, calc(0.9 * (var(--chat-area-width) - 2 * var(--chat-base-inset))));
+  /* 默认侧栏下原列宽的 75%。只在可用空间不足时收窄，拖动侧栏不改变目标宽度。 */
+  --chat-target-width: calc(0.75 * 0.9 * (var(--chat-reference-width, var(--chat-area-width)) - 2 * var(--chat-base-inset)));
+  --chat-content-width: max(0px, min(var(--chat-target-width), calc(var(--chat-area-width) - 2 * var(--chat-min-inset, var(--s8)))));
   --chat-content-inset: calc((var(--chat-area-width) - var(--chat-content-width)) / 2);
   --chat-preview-width: calc(0.85 * var(--chat-area-width));
 }
@@ -1073,9 +1173,17 @@ html[data-platform="win32"] :is(.project-chat-area, .mintbot-chat) {
   overflow-y: hidden;
   -webkit-app-region: drag;
 }
-/* Windows：右侧预留自绘窗口按钮空间（最小化/最大化/关闭 3×44px） */
-html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .tabbar-v3::-webkit-scrollbar { display: none; }
+.chat-session-header {
+  display: flex; align-items: center; flex: none; height: var(--chat-header-height);
+  padding-inline: var(--s4) var(--s16);
+}
+html[data-platform="darwin"] .chat-session-header { -webkit-app-region: drag; }
+.chat-session-title {
+  min-width: 0; margin: 0;
+  overflow: hidden; white-space: nowrap;
+  font-size: var(--text-sm); font-weight: 600; color: var(--color-text-primary);
+}
 .tab-v3 {
   display: flex; align-items: center; /* flex 布局：× 与文字同行不换行 */
   padding: 6px var(--s2); margin: 4px 0;
@@ -1178,7 +1286,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .input-card {
   --color-input-field: var(--surface-composer-control);
   --field-hover: var(--surface-inset-hover);
-  background: var(--color-input-card); border-radius: 18px;
+  background: var(--color-input-card); border-radius: var(--chat-card-radius);
   border: 0; box-shadow: none;
   /* overflow visible:AgentBar/ShellBar 浮层向上展开不被裁剪(compact 蒙版自带圆角) */
   overflow: visible;
@@ -1201,23 +1309,33 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   z-index: 0;
   display: block;
 }
-.input-top { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--s4) 0; }
+.input-top, .msg-bubble-user, .mintbot-reply-bubble {
+  --chat-text-inset: calc(var(--s3) + 2px);
+  /* Half the line leading plus the remaining 1px of optical space above CJK glyphs. */
+  padding: calc(var(--chat-text-inset) - (1lh - 1em) / 2 - 1px) var(--chat-text-inset);
+}
+.input-top {
+  display: flex; flex-direction: column; gap: var(--s2);
+  font-size: var(--text-composer); line-height: var(--leading-normal);
+  padding-bottom: 0;
+}
 .chat-input-field { display: flex; position: relative; min-width: 0; }
 .chat-input {
   flex: 1; min-width: 0; border: none; background: transparent;
-  font-size: var(--text-base); color: var(--color-text-primary);
+  font-size: var(--text-composer); color: var(--color-text-primary);
   resize: none; outline: none; min-height: 22px; max-height: 150px;
   line-height: var(--leading-normal);
 }
 /* Shared compact composer for MiBo and subagent conversations. */
-.mintbot-card.input-card { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: 6px var(--s2); border-radius: 22px; }
+.mintbot-card.input-card { display: flex; align-items: center; gap: var(--chat-text-inset); margin: 0; padding: 6px var(--chat-text-inset); border-radius: 22px; }
+.mintbot-compose > .mintbot-card { padding-block: 7px; }
 .mintbot-card :is(.send-btn, .stop-btn) { align-self: flex-end; }
 .mintbot-card .chat-input { field-sizing: content; min-width: 0; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
 .subagent-composer .chat-input::placeholder { color: var(--color-text-muted); }
 .chat-input-field > .chat-input::placeholder { opacity: 0; }
 .chat-input-placeholder {
   position: absolute; inset: 0; overflow: hidden; pointer-events: none;
-  color: var(--color-text-muted); font-size: var(--text-base); line-height: var(--leading-normal);
+  color: var(--color-text-muted);
 }
 .chat-input-menu-symbol {
   display: inline-flex; width: 1.5em; height: 1.5em; vertical-align: middle;
@@ -1230,6 +1348,9 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
   border-radius: var(--radius-lg); border: none; background: transparent;
   color: var(--color-text-muted); transition: all 120ms var(--ease-smooth);
+}
+:is(.input-bar, .mintbot-compose) :is(.inp-icon-btn, .permission-mode-trigger, .ctx-ring, .send-btn, .stop-btn) > svg {
+  zoom: 1.2;
 }
 .inp-icon-btn:hover { color: var(--color-text-secondary); background: var(--color-sidebar-hover); }
 .inp-icon-btn[aria-expanded="true"] { color: var(--color-text-primary); background: var(--color-surface-hover); }
@@ -1478,7 +1599,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 :is(.permission-mode-trigger, .composer-mode-trigger):is(:hover:not(:disabled), [aria-expanded="true"]) {
   background: var(--field-hover);
 }
-:is(.permission-mode-trigger, .permission-mode-option, .inp-sel):focus-visible:not(:disabled) {
+:is(.permission-mode-trigger, .inp-sel):focus-visible:not(:disabled) {
   outline: none;
   background-color: var(--field-focus);
   color: var(--color-text-primary);
@@ -1487,41 +1608,33 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .permission-mode-chevron { flex-shrink: 0; opacity: .72; transition: transform 160ms var(--ease-smooth); }
 .permission-mode-menu {
   position: fixed; z-index: var(--z-index-dropdown); width: max-content; max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 16px); overflow-y: auto; padding: 0;
-  border: none; border-radius: var(--radius-lg);
+  --permission-menu-inset: 5px;
+  max-height: calc(100vh - 16px); overflow-y: auto; padding: var(--permission-menu-inset);
+  border: none; border-radius: calc(var(--radius-lg) + var(--permission-menu-inset));
 }
 :is(.permission-mode-menu, .composer-popover.collaboration-mode-menu) {
   background: var(--surface-panel); box-shadow: var(--surface-menu-shadow);
 }
 .collaboration-mode-menu .composer-option[aria-checked="true"] { background: var(--surface-selected); }
 .permission-mode-option {
-  display: flex; width: max-content; min-width: 100%; align-items: center; gap: 9px; padding: 8px;
-  border: 0; border-radius: 0; background: transparent;
-  color: var(--color-text-primary); cursor: pointer; transition: background 120ms, color 120ms;
+  display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 0; border-radius: var(--radius-lg); background: transparent;
+  color: var(--color-text-primary); cursor: pointer; transition: background-color 120ms var(--ease-smooth);
 }
-.permission-mode-option:hover { background: var(--color-surface-hover); }
-.permission-mode-option.is-selected { background: var(--surface-selected); }
-.permission-mode-option.is-full.is-selected { background: color-mix(in srgb, var(--color-permission-on) 14%, transparent); }
+.permission-mode-option:hover { background-color: var(--surface-selected); }
+.permission-mode-option:focus-visible {
+  outline: 1px solid var(--color-text-muted); outline-offset: -1px;
+}
 .permission-mode-option-icon {
   display: flex; width: 25px; height: 25px; align-items: center; justify-content: center;
   flex-shrink: 0; border-radius: 8px; background: var(--color-input-field);
 }
 .permission-mode-option-title { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); font-weight: 600; line-height: 1.3; }
-.permission-mode-option-description { display: block; margin-top: 2px; color: var(--color-text-secondary); font-size: var(--text-3xs); line-height: 1.35; white-space: nowrap; }
-.permission-mode-default {
-  padding: 1px 4px; border-radius: var(--radius-full); background: var(--color-accent-soft);
-  color: var(--color-accent); font-size: var(--text-4xs); font-weight: 500;
-}
-@media (max-width: 340px) {
-  .permission-mode-menu { width: calc(100vw - 16px); }
-  .permission-mode-option { width: 100%; }
-  .permission-mode-option-description { white-space: normal; }
-}
+.permission-mode-option-description { display: block; margin-top: 2px; color: var(--color-text-secondary); font-size: var(--text-3xs); line-height: 1.35; overflow-wrap: anywhere; }
 .inp-gap { flex: 1; }
 .ctx-ring { position: relative; display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; }
 .ctx-ring svg {
-  /* Align the visible ring with the bottom edge of the adjacent gauge. */
-  align-self: end; margin-block-end: 6.5px; transform: rotate(-90deg);
+  transform: rotate(-90deg);
 }
 .plan-usage-track { stroke: color-mix(in srgb, var(--color-text-muted) 80%, var(--color-text-detail, var(--color-text-secondary))); }
 .ctx-ring-track { fill: none; stroke: var(--color-text-muted); stroke-width: 2.5; }
@@ -1548,7 +1661,26 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   background: var(--color-surface-hover); color: var(--color-text-primary);
 }
 .dialog-close-button:disabled { opacity: .45; cursor: not-allowed; }
-.session-stats-header > .dialog-close-button { width: 24px; height: 24px; }
+.session-stats-header > .dialog-close-button {
+  /* The 16px Lucide X has ~9px of ink. Align its tip to the numeric column. */
+  width: 24px; height: 24px; margin-inline-end: -7px;
+}
+.session-stats-header > .dialog-close-button:is(:hover, :focus-visible) {
+  background: var(--surface-selected);
+}
+.session-stats-compress {
+  background: var(--surface-inset); color: var(--color-text-primary); cursor: pointer;
+  transition: background-color 120ms var(--ease-smooth), color 120ms var(--ease-smooth);
+}
+.session-stats-compress:is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--color-text-primary) 18%, var(--surface-inset));
+}
+.session-stats-compress:focus-visible {
+  outline: 1px solid var(--color-text-primary); outline-offset: 2px;
+}
+.session-stats-compress:active {
+  background-color: color-mix(in srgb, var(--color-text-primary) 26%, var(--surface-inset));
+}
 
 /* Focus uses the field fill, never a border or a ring. */
 :is(.settings-body, .em-flat-fields) .em-input { border-color: transparent; }
@@ -1835,10 +1967,36 @@ button, a, select {
 
 /* Only the Mint and MiBo conversation timelines restore the native scrollbar. */
 .chat-messages {
+  --chat-scrollbar-track: 6px;
   scrollbar-width: thin !important;
   scrollbar-color: color-mix(in srgb, var(--color-text-muted) 58%, transparent) transparent;
+  /* The opaque second layer keeps the full scrollbar outside both fades. */
+  mask-image:
+    linear-gradient(to bottom,
+      transparent 0, #000c 12px, #000 24px,
+      #000 calc(var(--chat-fade-start, 100%) - var(--chat-fade-lead, 0px)),
+      var(--chat-fade-edge-color, #000e) var(--chat-fade-edge, 100%),
+      transparent var(--chat-fade-end, 100%)),
+    linear-gradient(#000, #000);
+  mask-size: 100% 100%, max(var(--chat-scrollbar-track), var(--chat-scrollbar-width, 0px)) 100%;
+  mask-position: left top, right top;
+  mask-repeat: no-repeat;
 }
-.chat-messages::-webkit-scrollbar { display: block !important; width: 6px !important; }
+/* Keep the last row above the card while history scrolls behind its rounded corners. */
+.project-chat-messages {
+  --chat-composer-clearance: 0px;
+  /* Project text lines up with the card's outer corner. Most of the fade
+     must happen above the opaque card, while the corner gap is still visible. */
+  --chat-fade-lead: 20px;
+  --chat-fade-edge-color: #0004;
+  margin-block-end: calc(0px - var(--chat-composer-clearance));
+  padding-block-end: calc(var(--s2) + var(--chat-composer-clearance));
+  scroll-padding-block-end: var(--chat-composer-clearance);
+}
+.project-chat-composer { pointer-events: none; }
+.project-chat-composer > div > *,
+.project-chat-composer > .new-msg-bubble { pointer-events: auto; }
+.chat-messages::-webkit-scrollbar { display: block !important; width: var(--chat-scrollbar-track) !important; }
 .chat-messages::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--color-text-muted) 58%, transparent);
   border-radius: 999px;
@@ -2032,6 +2190,11 @@ select.input {
 }
 
 /* 消息气泡（替代组件内联 style，主题统一） */
+.msg-bubble-user, .mintbot-reply-bubble {
+  font-size: var(--text-body);
+  line-height: 1.55;
+  border-radius: var(--chat-card-radius);
+}
 .msg-bubble-user {
   background: var(--msg-user-bg);
   color: var(--msg-user-text);
@@ -2143,6 +2306,19 @@ select.input {
   -webkit-text-fill-color: transparent;
 }
 
+/* Only visible live reply text resolves its last few graphemes. Existing tool
+   and thinking-tail rendering keeps its previous behavior. */
+@property --stream-tail-alpha { syntax: "<percentage>"; inherits: false; initial-value: 100%; }
+.stream-text-presentation .stream-tail-fade {
+  background-image: linear-gradient(to right, currentColor 0%, color-mix(in srgb, currentColor var(--stream-tail-alpha), transparent) 100%);
+  animation: stream-tail-resolve 180ms var(--ease-enter) both;
+}
+@keyframes stream-tail-resolve { from { --stream-tail-alpha: 18%; } to { --stream-tail-alpha: 100%; } }
+.chat-messages[data-live-follow="true"] { overflow-anchor: none; }
+@media (prefers-reduced-motion: reduce) {
+  .stream-text-presentation .stream-tail-fade { animation: none; }
+}
+
 /* 消息头像 + 来源标签（对齐原型 .msg-avatar / .msg-from） */
 .msg-avatar {
   width: 34px; height: 34px; border-radius: var(--radius-lg); flex-shrink: 0;
@@ -2215,8 +2391,9 @@ select.input {
 
 /* ── Modal ────────────────────────────────────────── */
 
-.modal-overlay { animation: fadeIn var(--anim-fast) var(--ease-smooth); }
-.modal-card    { animation: modalIn var(--anim-normal) var(--ease-smooth); }
+.modal-overlay { animation: fadeIn var(--anim-fast) var(--ease-enter); }
+.modal-card    { animation: modalIn var(--anim-normal) var(--ease-enter); }
+@media (prefers-reduced-motion: reduce) { .modal-overlay, .modal-card { animation: none; } }
 @keyframes fadeIn {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -2393,6 +2570,20 @@ select.input {
   --tw-prose-td-borders: #374151;
 }
 
+/* Typography adds decorative backticks to already parsed inline code.
+   Chat text uses an understated chip instead; fenced code and literal text keep their own content. */
+:is(.chat-messages, .subagent-output, .mintbot-topics) .prose :where(code):not(:where(pre code, .not-prose, .not-prose *)) {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: var(--s1);
+  padding-inline: .22em;
+  overflow-wrap: anywhere;
+}
+:is(.chat-messages, .subagent-output, .mintbot-topics) .prose :where(code):not(:where(pre code, .not-prose, .not-prose *))::before,
+:is(.chat-messages, .subagent-output, .mintbot-topics) .prose :where(code):not(:where(pre code, .not-prose, .not-prose *))::after {
+  content: none;
+}
+
 @keyframes shimmerSweep {
   0%   { background-position: 300% 0; }
   100% { background-position: -300% 0; }
@@ -2504,7 +2695,7 @@ select.input {
    排除 pointer-events-none 的穿透层：这类层不吃点击，不该算「浮层打开」。
    PinLayer（便签悬浮层）常驻挂载、容器带 z-dialog 只为层级，若一并计入会让拖拽区**永久**关闭
    —— 2026-09-15 起窗口拖不动即由此而来(commit 2e43dc1e)；新增浮层时留意别再踩。 */
-body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-events-none"])) :is(.tabbar-v3, .sidebar) {
+body:has(.workspace-menu [data-context-menu], :is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-events-none"])) :is(.workspace-caption, .chat-session-header, .tabbar-v3, .sidebar, .em-settings-chrome) {
   -webkit-app-region: no-drag;
 }
 
@@ -2549,9 +2740,13 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 }
 .msg-assistant-identity {
   display: flex; align-items: center; gap: var(--s2); margin-bottom: 0;
-  font-size: var(--text-sm); font-weight: 600; color: var(--color-text-primary);
+  font-size: var(--text-detail); font-weight: 600; color: var(--color-text-primary);
 }
-.msg-assistant-identity .msg-avatar { width: 28px; height: 28px; }
+.msg-assistant-identity .msg-avatar { width: 28px; height: 28px; font-size: 13px; }
+.msg-assistant-identity > :is(.msg-avatar, .mint-avatar, img, .mintbot-chat-avatar) {
+  flex: none;
+  zoom: var(--chat-scale);
+}
 .msg-ai-flow .msg-agent-row, .msg-ai-flow .msg-agent-content { width: 100%; min-width: 0; }
 .msg-conclusion {
   position: relative; background: transparent; box-shadow: none; border: 0;

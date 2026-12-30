@@ -39,6 +39,7 @@ import { bindWorkerToolset } from "./tool-registry";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { getSettingsManager, getModelRuntime } from "./pi-init";
+import { configureChatCompaction } from "./chat-compaction";
 import { Store } from "./store";
 import { wrapToolWithPermission } from "./permission/wrap-tool";
 import { createGuardedFileTool } from "./permission/structured-file-tools";
@@ -98,6 +99,8 @@ export interface PiSessionOptions {
   isDesigner?: boolean;
   /** 额外的工具（task 等）。createPiSession 会自动追加基础 coding 工具 */
   extraTools?: ToolDefinition[];
+  /** Session metadata only, supplied by the host for the first user prompt. */
+  initialTitleTool?: ToolDefinition;
   /** 权限回调：对所有工具（含基础 coding 工具）生效；缺省不包装 */
   canUseTool?: (toolName: string, input: Record<string, unknown>, options: CanUseToolOptions) => Promise<PermissionResult>;
   /** 后台 shell 进程退出回调（主会话传入,结果注入主会话；缺省不通知） */
@@ -224,6 +227,7 @@ async function buildSession(
   }
   const tools = [
     ...(pins ? [pins.tool] : []),
+    ...(opts.initialTitleTool ? [opts.initialTitleTool] : []),
     ...wrapAll(bindings ? bindings.definitions(opts.extraTools??[]) : opts.extraTools??[]),
     ...wrapAll(bindings?.tools??[]),
     ...wrapAll(codingToolsReplaced),
@@ -479,6 +483,9 @@ async function buildSession(
   };
 
   const { session } = await createAgentSession(sessionOpts);
+  if (!worker && !opts.mintBotWorker && opts.deliveryMode === "conversation") {
+    configureChatCompaction(session, () => opts.store.getContextThreshold());
+  }
   sessionRules.set(session, () => lastApplied ? {
     sources: lastApplied.sources,
     pending: lastApplied.revision !== projectRuleRevision(opts.cwd, opts.agentDir),

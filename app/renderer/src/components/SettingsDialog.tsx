@@ -1,6 +1,5 @@
 import { ChevronLeft } from "lucide-react";
 import {MIBO_COMPANION_ACTIVATE_EVENT} from "@shared/mibo-desktop-companion";
-import { WindowControls } from "./WindowControls";
 import { MiBoSettingsPageContent } from "./settings/MintBotSettings";
 import { onOpenEasyMintSshSettings,onOpenMiBoSettings, type ConnectionTarget, type MiBoSettingsSection } from "../lib/settings-navigation";
 import "./settings/settings-workspace.css";
@@ -161,7 +160,6 @@ export function SettingsDialog({
     event.preventDefault(); event.stopPropagation(); onClose();
   }}>
     <div className="em-settings-chrome" aria-hidden="true" />
-    <WindowControls />
     <aside className="em-settings-sidebar" aria-label={t("settings.workspace.title")}>
       <button type="button" className="em-settings-back" ref={back} disabled={roleSaving} onClick={onClose}>
         <ChevronLeft size={16} aria-hidden="true" />

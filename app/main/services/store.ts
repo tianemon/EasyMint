@@ -240,6 +240,13 @@ function applyWebAccessChange(data: Record<string, unknown>, previous: WebAccess
   }
 }
 
+function sessionThreshold(disk: Record<string, unknown>): number {
+  const value = getPath(disk, EM_PATH.sessionCompactThreshold) ?? disk.contextThreshold;
+  // Older versions persisted 75 on unrelated saves. Preserve an explicit 75 in v2.
+  if (value === 75 && !getPath(disk, EM_PATH.sessionCompactThresholdVersion)) return DEFAULT_CONTEXT_THRESHOLD;
+  return typeof value === "number" && value >= 60 && value <= 85 ? value : DEFAULT_CONTEXT_THRESHOLD;
+}
+
 export class Store {
   private dataDir: string;
   private projectsPath: string;
@@ -388,6 +395,11 @@ export class Store {
     } finally { release(); }
   }
 
+  // Called at model boundaries. Avoid materializing unrelated provider settings.
+  getContextThreshold(): number {
+    return sessionThreshold(this.readEmSettings());
+  }
+
   getSettings(): Settings {
     // 磁盘是分组结构：先按 SETTINGS_FIELDS 展平成内存键（含旧扁平结构兜底），再叠加原生配置投影。
     const disk = this.readEmSettings();
@@ -407,9 +419,7 @@ export class Store {
       importExternalSkills: emData.importExternalSkills as boolean | undefined,
       setupComplete: emData.setupComplete as boolean | undefined,
       lastProjectId: emData.lastProjectId as string | undefined,
-      // 旧版在保存无关设置时也会写入 75。新版显式选回 75 后不能再次升级。
-      contextThreshold: emData.contextThreshold === 75 && !getPath(disk, EM_PATH.sessionCompactThresholdVersion)
-        ? DEFAULT_CONTEXT_THRESHOLD : (emData.contextThreshold as number) ?? EM_DEFAULTS.contextThreshold,
+      contextThreshold: sessionThreshold(disk),
       sandboxDisabled: Boolean(emData.sandboxDisabled),
       chatThinkingLevel: (emData.chatThinkingLevel as string) ?? "medium",
       chatPermissionMode: normalizeStoredPermissionMode(emData.chatPermissionMode),

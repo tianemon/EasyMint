@@ -574,6 +574,8 @@ interface ElectronAPI {
     set: (sessionId: string, pins: Pin[]) => Promise<void>;
   };
   win: {
+    runWorkspaceCommand: (id: import("../shared/workspace-menu").WorkspaceCommandId) => Promise<void>;
+    onShowAbout: (callback: (checkUpdates: boolean) => void) => () => void;
     trayReady:(ready:boolean)=>Promise<void>;
     respondToTray:(response:import("../shared/window-tray").TrayCloseResponse)=>Promise<void>;
     onInputEditMenu:(callback:(request:import("../shared/input-edit-menu").InputEditMenuRequest)=>void)=>()=>void;

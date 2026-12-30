@@ -2,7 +2,6 @@ import {Card as ProjectCard,cardRows} from "./project-plugins/Card";
 import {useCardTarget} from "./project-plugins/use-project-plugins";
 import {useProjectCommands} from "./project-plugins/Dock";
 import { preparePickerFile, hasPickerFiles, materializePickerFiles } from "./pending-chat-uploads";
-import { DEFAULT_CONTEXT_THRESHOLD } from "@shared/platform-presets";
 import { chatUploadKind } from "@shared/chat-upload-types";
 import { ArrowDown, Bot, ChevronRight, Folder, Info, LoaderCircle, SquareTerminal, TriangleAlert, X } from "lucide-react";
 import { deliveryRows, useDeliveryTimeline } from "./chat-assets/delivery-timeline";
@@ -24,6 +23,7 @@ import { applyPiRunStatus, clearPiRunSignals, restorePiRunStatus } from "../lib/
 import { uiText, useUiLocale, appText, appMessage } from "../lib/i18n";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { BottomFollower, SentEntrance, updateComposerFade } from "../lib/chat-presentation-motion";
 import { AttachItem, ChatMessage, PendingUserBubble, displayCompactionSummary, piBlocksToEntries, mergeConsecutiveText, mergeAssistantSnapshot, piEventToEntries, displayToolAction, applyNestedToolEvent, toolResultEntry, toolResultTarget, mergeToolResultImages, mapChatHistory, projectUserChatText, validMessageTimestamp, getMsgCopyText, acceptStreamEvent, claimEntryBubble, CLAIM_WINDOW_MS, needsEditConfirm, rewindUnavailableReason, contextEditAction, retryStatusText, BUSY_PROBE_INTERVAL_MS, BUSY_PROBE_CLEAR_STREAK, stepBusyProbe, stopTarget, needsDeferredStop, shouldSteerSend, resolveSendSessionId } from "./chat-utils";
 import { confirmDialog } from "./ui/ConfirmDialog";
 import { toast } from "./ui/Toast";
@@ -43,7 +43,6 @@ import { clipboardFiles } from "../lib/clipboard-files";
 import { ChatInput, AttachPreview, type PermissionMode } from "./ChatInput";
 import { DroppedSteerNotice } from "./DroppedSteerNotice";
 import { SessionStatsPopup } from "./SessionStatsPopup";
-import { CompactionDialog } from "./CompactionDialog";
 import { getWorkspaceDir } from "../lib/getWorkspaceDir";
 import { blocksToMarkdown, selectionToBlocks } from "../lib/selection-to-markdown";
 import { PinLayer } from "./PinLayer";
@@ -205,10 +204,6 @@ function FlowErrorCardView({ card, onRetry, onRecoverImages, onDismiss }: {
   );
 }
 
-
-/** 压缩弹窗「写交接提示词」:让 Mint 总结当前会话,输出可复制的交接内容(不压缩) */
-const HANDOFF_PROMPT = "请总结当前会话的全部内容，并写一份交接提示词（包含项目状态、已完成的工作、当前进度、遇到的问题、下一步计划），以便在新会话中继续工作。请直接输出交接提示词内容，使用用户所用的语言。";
-
 export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projectId, active = true, deferSandboxPrewarm = false, sessionId: existingSid, tabId, isDesigner, initialPrompt, onInitialPromptConsumed, onSessionCreated, onActivity }: ChatPanelProps): JSX.Element {
   const locale = useUiLocale();
   const newConversationDraftKey = projectId ? `project:${projectId}` : "workspace";
@@ -292,11 +287,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   const runStatusRevisionRef = useRef(0);
   const statusRevisionRef = useRef(0);
   const askStatusRevisionRef = useRef(0);
-  const ctxThresholdFiredRef = useRef(0); // 已按阈值触发过主动压缩（防止同轮重复触发）
-  // 压缩弹窗「下次回复完触发」:回复结束(agent:exit)后重置阈值防重 → 重新弹窗走同样流程
-  const rearmAfterExitRef = useRef(false);
-  // 待执行的压缩（回合中点了压缩——SDK 压缩需空闲，等 agent:exit 回合结束后执行）
-  const pendingCompactRef = useRef<{ instructions?: string; operationId: number; sessionId: string } | null>(null);
   const compactOperationRef = useRef(0);
   // 手动压缩标记(context-summarizing type=compact 已广播):compacting 事件据此区分
   // 手动压缩 vs SDK 自动压缩(阈值/溢出)——自动压缩时给用户原因提示
@@ -597,8 +587,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     }
   }, [permissionMode, tabId]);
   const [statsAnchor, setStatsAnchor] = useState<HTMLButtonElement | null>(null);
-  // 压缩确认弹层：auto=阈值自动触发 / manual=统计弹窗按钮
-  const [compactDialog, setCompactDialog] = useState<{ source: "auto" | "manual"; threshold?: number } | null>(null);
   /** Use the newly queried levels when the previous model's support is still rendered. */
   const applyLevel = useCallback((level: string, list?: string[] | null) => {
     const adapted = resolveThinkingLevel(level, list !== undefined ? list : thinkingLevelsRef.current);
@@ -662,6 +650,18 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
 
   /** 输入框变化处理：检测开头 / 触发命令面板（仅在输入框纯命令上下文下，不影响代码片段） */
   const autoScrollRef = useRef(true);
+  const [timelineFollower] = useState(() => new BottomFollower());
+  const [sentEntrance] = useState(() => new SentEntrance());
+  const wasFollowingTurn = useRef(false);
+  const pointerHeld = useRef(false);
+  const pointerRelease = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => {
+    timelineFollower.stop(); sentEntrance.clear();
+    pointerRelease.current?.(); pointerHeld.current = false;
+  }, [timelineFollower, sentEntrance, sid, active]);
+  const animateSent = useCallback((node: HTMLElement | null, id: number) => {
+    sentEntrance.animate(node, `${sidRef.current}:${id}`);
+  }, [sentEntrance]);
   // 最新回合输出块 id:thinking/tool 块归入目标(不做文本 diff,流式临时内容)
   const latestAiIdRef = useRef(0);
   // 本窗口发出去的用户气泡,按发送顺序排队(带点击时刻,供认领规则做时间窗判定与超时清理)。
@@ -756,7 +756,18 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   useEffect(() => setInspectingProcess(false), [sid]);
   const lastUserInputRef = useRef(0); // 最近一次用户输入时间(判定窗口)
   const markUserInput = useCallback(() => { lastUserInputRef.current = Date.now(); }, []);
+  const pauseTimelineFollow = useCallback(() => {
+    timelineFollower.stop(); sentEntrance.clear();
+    const list = containerRef.current;
+    if (list && list.scrollHeight - list.clientHeight < 8) return;
+    autoScrollRef.current = false;
+    if (!awayFromBottomRef.current) {
+      awayFromBottomRef.current = true;
+      setAwayFromBottom(true);
+    }
+  }, [timelineFollower, sentEntrance]);
   const handleScroll = useCallback(() => {
+    if (timelineFollower.running) return;
     // 程序性贴底/测量调整(无用户输入)不参与判定——彻底消除误判,不需要保护窗口
     if (Date.now() - lastUserInputRef.current > 500) return;
     const el = containerRef.current; if (!el) return;
@@ -778,26 +789,38 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
         setAwayFromBottom(true);
       }
     }
-  }, []);
-  // 用户输入标记(wheel/touch/mousedown——滚动条拖动/触屏都覆盖;判定统一在 handleScroll)
-  const handleUserInput = useCallback(() => {
+  }, [timelineFollower]);
+  // User input owns the timeline immediately, not on the next animation frame.
+  const handleUserInput = useCallback((event: React.WheelEvent | React.TouchEvent | React.MouseEvent) => {
     markUserInput();
-  }, [markUserInput]);
+    timelineFollower.stop(); sentEntrance.clear();
+    if (event.type === "wheel" && (event as React.WheelEvent).deltaY < 0) pauseTimelineFollow();
+  }, [markUserInput, timelineFollower, sentEntrance, pauseTimelineFollow]);
 
   // 按住指针期间暂停贴底（理由见下方 anchorTo）：必须用 state 而非 ref——库在每次渲染时
   // 应用 options，ref 变化不会触发重渲染，anchorTo 就换不过来
   const [holdPointer, setHoldPointer] = useState(false);
   const handlePointerDown = useCallback(() => {
+    timelineFollower.stop(); sentEntrance.clear();
+    pointerRelease.current?.();
+    pointerHeld.current = true;
     setHoldPointer(true);
     // 松手可能落在容器外（拖动到窗口边缘），所以挂在 window 上而非容器事件
     const release = (): void => {
+      pointerHeld.current = false;
       setHoldPointer(false);
+      pointerRelease.current = undefined;
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
     };
+    pointerRelease.current = () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      pointerRelease.current = undefined;
+    };
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
-  }, []);
+  }, [timelineFollower]);
 
   // 消息列表虚拟化：只渲染可视区 ± overscan 的消息，长对话时 DOM 从数千节点降到 ~30
   // HMR 防御：容器元素用 state 驱动（而非 ref）——DOM 重建时 ref 回调触发 setState，
@@ -831,6 +854,9 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     }
     return -1;
   }, [messages]);
+  // A tool or thinking block can separate two paragraphs in the same reply.
+  // Keep scroll ownership through those boundaries, even when the list is still.
+  const followingTurn = active && busy && streamIndex >= 0;
   const expandedTurns = useProcessDisclosure(state => state.expanded);
   const toggleProcess = useProcessDisclosure(state => state.toggle);
   const closeProcess = useProcessDisclosure(state => state.close);
@@ -893,22 +919,21 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   const rowHasVisibleContent = (index: number): boolean =>
     !isProcessHidden(index) || turnPresentations.get(index)?.first === index || hasSupplementalCard(index);
   const inspectProcess = useCallback(() => {
+    timelineFollower.stop();
     autoScrollRef.current = false;
     setInspectingProcess(true);
-  }, []);
+  }, [timelineFollower]);
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => scrollEl,
     estimateSize: (index) => rowHasVisibleContent(index) ? 100 : 0,
     overscan: 8,
-    // 正规手段(替代手写贴底链):anchorTo: "end" 是库原生聊天列表机制——
-    // 用户在底部时内容测量变化(流式增长)自动保持贴底;用户滚动离开自动停止跟随。
-    // scrollToIndex 的 scrollState 在测量变化时持续校正对齐直到稳定(官方处理估算→实测)
+    // 静态会话由虚拟列表贴底，回复期间由 timelineFollower 跟随实测高度。
     //
     // 按住指针期间暂停贴底：流式时持续贴底会把指针下的内容顶走，按下与松手之间指针下的
     // 元素换掉后浏览器就不再派发 click（气泡里的图片/文件链接、折叠箭头、复制按钮都点不动，
     // 用户 2026-09-23 反馈）。暂停后内容改为在下方增长，指针下的元素不动；松手即恢复。
-    anchorTo: holdPointer || inspectingProcess ? undefined : "end",
+    anchorTo: holdPointer || inspectingProcess || !autoScrollRef.current || followingTurn || wasFollowingTurn.current || timelineFollower.running ? undefined : "end",
     // measureElement 在 React commit 阶段触发 onChange，默认的 flushSync 会
     // 报 "flushSync was called from inside a lifecycle method"——改走普通调度
     useFlushSync: false,
@@ -937,6 +962,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   // scrollToIndex 内部 clamp 到 count-1——发送消息同步插入用户消息后立即调用会滚到
   // 旧最后一条(AI 消息);rAF 时 React 已重渲染,count 更新,定位到用户消息
   const scrollToBottom = useCallback((_force = false) => {
+    timelineFollower.stop();
     setInspectingProcess(false);
     const msgs = useChatStore.getState().messagesBySession[sidRef.current] || [];
     const target = msgs.length - 1;
@@ -952,9 +978,10 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       setShowNewMsg(false);
     }
     requestAnimationFrame(() => {
+      if (!autoScrollRef.current || pointerHeld.current) return;
       virtualizer.scrollToIndex(target, { align: "end" });
     });
-  }, [virtualizer]);
+  }, [virtualizer, timelineFollower]);
 
   // 提问记录和资产来源共用定位。标记落在正文、提问气泡或展开后的执行标题上。
   // 跳转 = 离开底部模式:autoScrollRef 置 false 防止「内容增长跟随」effect 在测量变化时弹回底部
@@ -967,6 +994,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   const jumpToMessage = useCallback((msgId: number) => {
     let idx = messages.findIndex((m) => m.id === msgId);
     if (idx < 0) return;
+    timelineFollower.stop();
     autoScrollRef.current = false;
     setInspectingProcess(true);
     const turn = turnPresentations.get(idx);
@@ -986,7 +1014,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     setLocatedMessage({ id: messages[idx]!.id, process });
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => setLocatedMessage(null), 1500);
-  }, [messages, virtualizer, turnPresentations, expandedTurns, sid, toggleProcess]);
+  }, [messages, virtualizer, turnPresentations, expandedTurns, sid, toggleProcess, timelineFollower]);
   useEffect(() => {
     if (!active || !scrollEl || !searchJump || searchJump.sessionId !== sid || sessionLoading) return;
     const message = messages.find(item => item.entryId === searchJump.entryId);
@@ -1041,10 +1069,21 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   // 高度有偏差(估算混合),贴底后内容增长时判定失效(实测 dist 0→125);本方案用
   // autoScrollRef(DOM 判定 + wheel 输入)直接控制,可靠
   useEffect(() => {
-    if (autoScrollRef.current && messages.length > 0) {
+    const finishing = wasFollowingTurn.current && !busy;
+    wasFollowingTurn.current = followingTurn;
+    if (!active || !autoScrollRef.current || holdPointer || inspectingProcess || !messages.length) {
+      timelineFollower.stop();
+      return;
+    }
+    if (scrollEl && (followingTurn || finishing || timelineFollower.running)) {
+      // Follow the measured live tail with one frame loop; native virtual-row
+      // anchoring is disabled only during this presentation, avoiding competing jumps.
+      timelineFollower.follow(scrollEl, () => autoScrollRef.current && !pointerHeld.current);
+    } else {
+      timelineFollower.stop();
       virtualizer.scrollToIndex(messages.length - 1, { align: "end" });
     }
-  }, [virtualizer.getTotalSize(), messages.length, virtualizer]);
+  }, [virtualizer.getTotalSize(), messages.length, virtualizer, active, followingTurn, busy, scrollEl, holdPointer, inspectingProcess, timelineFollower]);
 
   // 容器变化时兜底重新测量（HMR 重挂后旧测量数据失效）
   useEffect(() => {
@@ -1132,10 +1171,9 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
   const handleCompactFailure = useCallback((sessionId: string, operationId: number, error: unknown) => {
     console.error("[ChatPanel] 压缩上下文失败:", error);
     if (sidRef.current !== sessionId || compactOperationRef.current !== operationId) return;
-    const compacting = useStatusStore.getState().bySession[sessionId]?.compacting ?? false;
-    useStatusStore.getState().popSignal(sessionId, "compact");
-    if (compacting || !busyRef.current) manualCompactingRef.current = false;
-    if (compacting) {
+    if (manualCompactingRef.current) {
+      manualCompactingRef.current = false;
+      useStatusStore.getState().popSignal(sessionId, "compact");
       busyRef.current = false;
       setBusy(false);
       useStatusStore.getState().setCompacting(sessionId, false);
@@ -1677,10 +1715,13 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
         if (rawEntries.length === 0) return;
         const tail = rawEntries.at(-1);
         const activity = event.activity ?? (tail?.kind === "thinking" ? "thinking" : tail?.kind === "text" ? "text" : undefined);
-        // 仅实际文本输出时结束「思考中」;thinking 流式帧保持「思考中」活跃——
-        // 思考块还在增长说明 Mint 仍在思考,若信号曾被 tool 等路径 pop,这里恢复
-        if (activity === "text") {
-          if (busyRef.current) useStatusStore.getState().pushSignal(sidRef.current, "request", uiText("pi.responding"));
+        if (activity === "text" && busyRef.current) {
+          // 正文已可见。保留空请求信号，防止过程栏回退到「正在处理」。
+          const status = useStatusStore.getState();
+          const sessionId = sidRef.current;
+          if (status.bySession[sessionId]?.signals.find(s => s.id === "request")?.text !== "") {
+            status.pushSignal(sessionId, "request", "");
+          }
         } else if (activity === "thinking" && busyRef.current) {
           useStatusStore.getState().pushSignal(sidRef.current, "request", uiText("ui.ChatPanel.thinking"));
         } else if (activity === "tool" && busyRef.current) {
@@ -1700,7 +1741,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
             agentRole: event.agentRole, forwarded: event.forwarded, forwardedFrom: event.forwardedFrom,
           }, frameTs);
         }
-        // 贴底跟随由 virtualizer anchorTo: "end" 原生处理(在底部时测量变化自动保持)
       };
       // Pi 新 assistant turn 开始 → 重置输出段块状态
       // (turn_start 不创建消息——磁盘上无空消息;首个内容帧才创建块)
@@ -1821,17 +1861,13 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
           useChatStore.getState().replaceAiEntriesById(sidRef.current, target.id, merged);
         }
       }
-      // compaction UI — compacting 事件 = SDK compaction_start = 压缩真实开始（显示蒙版）
-      // 手动/自动统一在此显示：手动路径的 type=compact 只标记来源,不预显示
       if (event.type === "compacting") {
         useTabStore.getState().setSessionRunning(sidRef.current, true);
-        busyRef.current = true; // 同步 busyRef(doCompact/steer 按它判断;压缩期间再点压缩应拦截)
+        busyRef.current = true;
         useStatusStore.getState().setCompacting(sidRef.current, true);
         useStatusStore.getState().pushSignal(sidRef.current, "compact",
           manualCompactingRef.current ? uiText("ui.ChatPanel.compactingSession") : uiText("ui.ChatPanel.contextNeedsCompactionCompacting"));
       }
-      // compaction_finished = 压缩完成；压缩蒙版由 applyPiRunStatus 清理。
-      // 手动压缩需恢复 busy，自动压缩仍属于正在执行的回合。
       if (event.type === "compaction_finished") {
         // Automatic compaction belongs to an active prompt; its end is not the end of that prompt.
         if (manualCompactingRef.current) setBusy(false);
@@ -1891,9 +1927,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       // custom 系统消息(委派完成/后台 shell/流程指令)→ 独立即时显示:
       // triggerTurn: false 注入,立即落盘 + 立即事件(带 streaming 标记,
       // loadSession 时被磁盘版本替代,不重复)
-      // compacted 带 text（摘要卡）走同一条插入路径：实时显示这一张，重开会话时由磁盘的 compaction
-      // 条目重建（见主进程 session-service）——摘要卡不再注入进模型上下文，两处显示同一份摘要
-      if ((event.type === "custom_event" || event.type === "compacted") && event.text) {
+      if (event.type === "custom_event" && event.text) {
         // 幂等:多 tab 的 ChatPanel 同时挂载都处理此事件——同一条通知
         // (同 Pi 落盘时间戳 + 同文本)只插入一次,防重复渲染
         const sysTs = event.timestamp ?? Date.now();
@@ -1911,7 +1945,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
             customType: event.customType, details: event.details, sysTs,
           }, sysTs);
         }
-        // 贴底跟随由 virtualizer anchorTo: "end" 原生处理
       }
       // context usage update
       if (event.type === "context_usage") {
@@ -1945,14 +1978,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       useStatusStore.getState().popSignal(sidRef.current, "dialog");
       useStatusStore.getState().popSignalsByPrefix(sidRef.current, "tool:");
       onActivity?.();
-      if (rearmAfterExitRef.current) { rearmAfterExitRef.current = false; ctxThresholdFiredRef.current = 0; }
-      // 回合中点了压缩 → 回合已结束（空闲），现在执行待压压缩
-      const pend = pendingCompactRef.current;
-      if (pend) {
-        pendingCompactRef.current = null;
-        useStatusStore.getState().pushSignal(sidRef.current, "compact", uiText("ui.ChatPanel.turnFinishedCompactingContext"));
-        window.electronAPI.agent.compact(pend.sessionId, pend.instructions || undefined).catch(error => handleCompactFailure(pend.sessionId, pend.operationId, error));
-      }
     });
     let sandboxStatusRevision = 0;
     let sandboxSubscribed = true;
@@ -2002,8 +2027,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
         if (sandboxSessionStatusRef.current?.sessionId === realSid) {
           useStatusStore.getState().pushSignal(realSid, "sandbox-session", uiText(sandboxSessionStatusRef.current.state === "preparing" ? "ui.ChatPanel.preparingSandbox" : "ui.ChatPanel.finishingSandbox"));
         }
-        // 会话切换重置阈值防重标记(组件实例复用,不重置会残留上个会话的 threshold → 新会话不弹窗)
-        ctxThresholdFiredRef.current = 0;
         // 新会话创建前的等级选择(sid 为空时写不进缓存)→ 现在补写持久化
         if (pendingThinkingLevelRef.current) {
           window.electronAPI.sessionCache.write(realSid, { thinkingLevel: pendingThinkingLevelRef.current }).catch(() => {});
@@ -2072,22 +2095,14 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       if (!currentChatRef.current) return;
       if (ctxChatId !== currentChatRef.current) return;
       if (type === "done") {
-        // 压缩结束兜底:清除压缩蒙版(compacted 可能因中止不广播),
-        // 并恢复 busy(压缩置位后此处兜底清——防 compacted 未达时残留)
         useStatusStore.getState().setCompacting(sidRef.current, false);
         useStatusStore.getState().popSignal(sidRef.current, "compact");
         useTabStore.getState().setSessionRunning(sidRef.current, false);
         busyRef.current = false;
         manualCompactingRef.current = false;
-        // 压缩完成 = 新周期,重置阈值防重标记——不依赖使用率回落兜底
-        // (压缩失败/跳过/弹窗关闭等残留都会导致 ref 卡在 threshold,再次达到阈值后不再弹窗)
-        ctxThresholdFiredRef.current = 0;
         return;
       }
       if (type === "compact") {
-        // 手动压缩:仅标记手动来源(compacting 事件据此区分文案);
-        // 不预显示蒙版——显示跟随 SDK compaction_start(compacting 事件),
-        // SDK 未真正开始压缩(如 abort 挂起)则不显示,避免误导用户
         manualCompactingRef.current = true;
         return;
       }
@@ -2102,27 +2117,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       if (sidRef.current && !sidRef.current.startsWith("__new_")) {
         window.electronAPI.sessionCache.write(sidRef.current, { contextUsage: pct }).catch(() => {});
       }
-      // 主动压缩：使用率达到设置阈值就弹窗询问（不直接压缩——用户可跳过或带命令压缩）。
-      // 回合中(busy)不弹——SDK 压缩需会话空闲,输出中点击会导致 abort 后压缩竞态失败;
-      // 回合结束的强制上报(成功/错误路径)会再次触发此判断,届时空闲自然弹窗
-      const threshold = useSettingsStore.getState().contextThreshold || DEFAULT_CONTEXT_THRESHOLD;
-      const sid = sidRef.current;
-      const st = useStatusStore.getState().bySession[sid];
-      const runningNow = useTabStore.getState().runningSessions.has(sid);
-      if (
-        percentage != null &&
-        percentage >= threshold &&
-        !runningNow &&
-        !st?.compacting &&
-        ctxThresholdFiredRef.current !== threshold &&
-        currentChatRef.current
-      ) {
-        ctxThresholdFiredRef.current = threshold;
-        console.log(`[ChatPanel] ctx ${pct}% ≥ ${threshold}% → 弹窗询问压缩`);
-        setCompactDialog({ source: "auto", threshold });
-      }
-      // 使用率显著回落（压缩完成）后允许再次触发
-      if (pct != null && pct < threshold - 20) ctxThresholdFiredRef.current = 0;
     });
     return () => { if (imageReceiptTimer) clearTimeout(imageReceiptTimer); sandboxSubscribed = false; unsub(); unsubExit(); unsubSid(); unsubSandbox(); unsubModel(); unsubLevel(); unsubPermission(); unsubCtxSum(); unsubCtxUsage(); if (sidRef.current) useTabStore.getState().setSessionRunning(sidRef.current, false); useStatusStore.getState().reset(sidRef.current); };
   }, []);
@@ -2177,7 +2171,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
 
   // 打开会话（0 → N 条）贴底：virtualizer.scrollToIndex 官方 API——
   // scrollState 在测量变化时持续校正对齐直到稳定(库原生处理估算→实测,正规手段)。
-  // 流式跟随由 anchorTo: "end" 自动处理(在底部时内容增长保持贴底),不再手动贴底。
   // 依赖 scrollEl:首次渲染时 scrollEl 为 null,scrollToIndex 会 no-op(找不到滚动元素),
   // 等 attachScrollRef 绑定后(state 更新触发重渲染)再贴
   const prevMsgCountRef = useRef(0);
@@ -2186,7 +2179,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       // 打开会话:先滚到估算底,后续测量推进由上方 totalSize effect 自动贴底跟进
       // (每次 totalSize 变化都贴,测量多久都最终精确——不再等收敛/多点贴底)
       // A source-message jump may already have positioned this newly opened tab.
-      if (pendingJumpRef.current === null && autoScrollRef.current)
+      if (pendingJumpRef.current === null && autoScrollRef.current && !timelineFollower.running)
         virtualizer.scrollToIndex(messages.length - 1, { align: "end" });
       prevMsgCountRef.current = messages.length;
     }
@@ -2382,11 +2375,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     const selectedAttaches = opts?.standalone ? [] : retryMsg ? (retryMsg.attaches ?? []) : attachesRef.current;
     let activeAttaches = selectedAttaches;
     if (!msg && activeAttaches.length === 0) return;
-    // 用户发新消息 → 关闭压缩询问(继续对话 = 弹窗作废;选项 1/4 会 abort 新回合,不能误打断)。
-    // 关闭动作放发送入口而非 turn_start——turn_start 回合内每工具批次都发,会误关 Mint 输出中
-    // 刚弹出的自动压缩弹窗(一闪即逝)
     if (!opts?.queueWhenBusy) {
-      setCompactDialog(null);
       cancelChatAsks(sidRef.current);
     }
     // learn 已改为模型自主入库（无审阅卡片），发新消息不再需要取消挂起
@@ -2488,15 +2477,23 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
           return false;
         }
       }
-      setCompactDialog(null);
       cancelChatAsks(sidRef.current);
     }
 
     const ts = Date.now();
     // 编辑重发/错误重试(skipAppend):气泡已存在,不再 append 新气泡
     let sentMsgId: number | null = null;
+    const ownerSend = active && !opts?.skipAppend && !opts?.standalone;
+    const sendList = containerRef.current;
+    const followsSend = ownerSend && autoScrollRef.current && !pointerHeld.current;
+    const smoothSend = !!(followsSend && sendList && messages.length &&
+      timelineFollower.prepareSend(sendList, () => autoScrollRef.current && !pointerHeld.current));
     if (!opts?.skipAppend) {
       sentMsgId = useChatStore.getState().appendUserMsg(sidRef.current, { role: "user", text: msg || undefined, assetContext:selectedContext, attaches: [...activeAttaches], timestamp: ts });
+      if (followsSend) {
+        const card = inputWrapRef.current?.querySelector<HTMLElement>(".input-card");
+        sentEntrance.remember(`${sidRef.current}:${sentMsgId}`, card?.querySelector<HTMLElement>(".chat-input"), "input", card, () => autoScrollRef.current && !pointerHeld.current);
+      }
     } else if (retryMsg) {
       sentMsgId = retryMsg.id;
     }
@@ -2520,7 +2517,10 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     // 复用旧提问气泡（编辑、重新生成、错误重试）也是真实的新发送：解除上轮停止门卫、
     // 更新会话活动时间并滚到新回答位置，随后走同一套 busy/状态栏/流式事件流程。
     onActivity?.();
-    stoppedRef.current = false; autoScrollRef.current = true; scrollToBottom(true);
+    stoppedRef.current = false;
+    if (!smoothSend && (!ownerSend || followsSend)) {
+      autoScrollRef.current = true; scrollToBottom(true);
+    }
 
     if (sentMsgId != null && imageCount > 0) {
       useChatStore.getState().setImagesPathOnly(sidRef.current, sentMsgId, hasPathOnlyImage && images.length === 0);
@@ -2551,7 +2551,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     };
     pendingSendRef.current = pendingSend;
     if (!useStatusStore.getState().bySession[sidRef.current]?.compacting) useStatusStore.getState().popSignal(sidRef.current, "compact");
-    pendingCompactRef.current = null;
     compactOperationRef.current++;
     runStatusRevisionRef.current++;
     statusRevisionRef.current++;
@@ -2614,7 +2613,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
       // 不说这一句的话用户只看到「发送失败」，不知道上下文已经被截断了
       if (sentMsgId != null) showFlowError("send", errText, { sourceMsgId: sentMsgId, anchorMsgId: sentMsgId, tone: "warn", ...(opts?.afterRewind ? { hint: uiText("ui.ChatPanel.thisMessageHasLeftTheContextSelect"), afterRewind: true } : {}) });
     }
-  }, [active, assets?.session, assets?.selection, busy, attaches, composerOwnerKey, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind, clearSentPasteDrafts, draftOutputMode]);
+  }, [active, assets?.session, assets?.selection, busy, attaches, composerOwnerKey, projectPath, permissionMode, collaboration.getIds, collaboration.cancelCreation, tabId, applyStopRewind, clearSentPasteDrafts, draftOutputMode, sentEntrance]);
 
   const submitCard = useCallback((text: string) => {
     if (!active || sidRef.current !== sid) return Promise.resolve(false);
@@ -2634,7 +2633,6 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     const sessionId = sidRef.current;
     const result = await window.electronAPI.agent.actOnChatQueue(sessionId, id, action);
     if (result === true && action === "guide") {
-      setCompactDialog(null);
       cancelChatAsks(sessionId);
     }
     return result;
@@ -2990,8 +2988,48 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
 
   // 输入卡片(空态与非空态共用同一实例,仅外层容器不同)——包裹层做 FLIP 位移测量
   const inputWrapRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const floatingComposer = hasMessages && !leavingStartCard;
+  useLayoutEffect(() => {
+    const composer = composerRef.current;
+    const card = inputWrapRef.current?.querySelector<HTMLElement>(".input-card");
+    if (!scrollEl || !composer || !card || !floatingComposer) return;
+
+    const updateLayout = () => {
+      // Measure the stationary wrapper, including the card's bottom margin.
+      // The first-send transform moves the inner card independently.
+      const bounds = composer.getBoundingClientRect();
+      const height = Math.ceil(bounds.height);
+      if (!height) return;
+      const clearance = `${height}px`;
+      // offsetTop tracks the final card position throughout the first-send animation.
+      updateComposerFade(scrollEl, card, bounds.top + card.offsetTop);
+      if (scrollEl.style.getPropertyValue("--chat-composer-clearance") === clearance) return;
+      scrollEl.style.setProperty("--chat-composer-clearance", clearance);
+      if (autoScrollRef.current && !pointerHeld.current && !timelineFollower.running) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    };
+    updateLayout();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(updateLayout);
+    });
+    observer.observe(scrollEl, { box: "border-box" });
+    observer.observe(composer, { box: "border-box" });
+    observer.observe(card, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      scrollEl.style.removeProperty("--chat-composer-clearance");
+      scrollEl.style.removeProperty("--chat-fade-start");
+      scrollEl.style.removeProperty("--chat-fade-edge");
+      scrollEl.style.removeProperty("--chat-fade-end");
+    };
+  }, [floatingComposer, scrollEl, timelineFollower]);
   const renderChatInput = (
-    <div ref={inputWrapRef}>
+    <div ref={inputWrapRef} className="relative">
       {collaboration.showPicker && <div className="mx-[var(--chat-content-inset)] mb-2 flex items-center gap-2">
         <CollaborationModePicker modes={conversationConfig?.modes ?? []} selected={collaboration.ids}
           active={active}
@@ -3065,9 +3103,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
               });
           }
           setBusy(false);
-          if (pendingCompactRef.current) useStatusStore.getState().popSignal(stoppedSid, "compact");
           compactOperationRef.current++;
-          pendingCompactRef.current = null;
           abortedRunPendingRef.current = !!(rid || pendingSend); // 无 chatId 时回包后补 abort
           clearPiRunSignals(stoppedSid);
           useStatusStore.getState().popSignal(stoppedSid, "outcome");
@@ -3093,37 +3129,29 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     </div>
   );
 
-  // 立即压缩：手动点选项①与 auto 倒计时到点(onExpire)共用同一动作。
-  // 不预置 compacting——蒙版显示完全跟随 SDK 真实状态(compacting 事件);
-  // SDK 未真正开始压缩(如 abort 挂起)则不显示,避免误导。
-  // 回合中(busy)不直接调 SDK——compact() 会先 abort 当前回合,输出中触发存在压缩竞态;
-  // 挂到 pendingCompactRef,agent:exit(回合结束空闲)后再执行
-  const doCompact = useCallback(async (instructions?: string) => {
-    // 压缩进行中(compacting):忽略重复触发——等当前压缩结束(其完成事件清 busy 后用户可再触发)
-    if (useStatusStore.getState().bySession[sidRef.current]?.compacting) return;
-    const operationId = ++compactOperationRef.current;
+  const confirmCompact = useCallback(async () => {
+    setStatsAnchor(null);
     const sessionId = sidRef.current;
-    if (busyRef.current) {
-      pendingCompactRef.current = { instructions, operationId, sessionId };
-      useStatusStore.getState().pushSignal(sessionId, "compact", uiText("ui.ChatPanel.contextWillCompactAfterTheCurrentTurn"));
-      return;
-    }
-    // 重启后会话未激活（未发过消息）：主进程 activeChats 里没有它，压缩会直接失败。
-    // 先按需激活（加载历史）拿 chatId——后续 compacted/usage 广播也按它匹配
-    if (!currentChatRef.current) {
-      try {
-        const cid = await window.electronAPI.agent.activate(sessionId, projectPath);
+    const operationId = ++compactOperationRef.current;
+    const confirmed = await confirmDialog({
+      title: uiText("ui.ChatPanel.compactThisSessionSContext"),
+      message: uiText("ui.ChatPanel.compactContextHint"),
+      confirmText: uiText("common.confirm"),
+    });
+    if (!confirmed || sidRef.current !== sessionId || compactOperationRef.current !== operationId) return;
+    if (useStatusStore.getState().bySession[sidRef.current]?.compacting) return;
+    // A reopened chat may still need its SDK session restored.
+    try {
+      if (!currentChatRef.current) {
+        const chatId = await window.electronAPI.agent.activate(sessionId, projectPath);
         if (sidRef.current !== sessionId || compactOperationRef.current !== operationId) return;
-        if (cid) { currentChatRef.current = cid; setCurrentRunId(cid); }
-      } catch (e) { console.error("[ChatPanel] 激活会话失败:", e); }
+        if (chatId) { currentChatRef.current = chatId; setCurrentRunId(chatId); }
+      }
+      await window.electronAPI.agent.compact(sessionId);
+    } catch (error) {
+      handleCompactFailure(sessionId, operationId, error);
     }
-    if (sidRef.current !== sessionId || compactOperationRef.current !== operationId) return;
-    window.electronAPI.agent.compact(sessionId, instructions).catch(error => handleCompactFailure(sessionId, operationId, error));
   }, [projectPath, handleCompactFailure]);
-  const handleImmediateCompact = useCallback(() => {
-    doCompact();
-    setCompactDialog(null);
-  }, [doCompact]);
 
   const renderSystemMessage = (message: ChatMessage) => (
     <MemoChatMessage msg={message} streaming={false} busy={busy} userBubble={userBubble}
@@ -3141,7 +3169,14 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
         onTouchMove={handleUserInput}
         onMouseDown={handleUserInput}
         onPointerDown={handlePointerDown}
-        className="chat-messages flex-1 overflow-y-auto overflow-x-hidden pb-2"
+        onKeyDown={event => {
+          if (["PageUp", "Home", "ArrowUp"].includes(event.key) && !(event.target as HTMLElement).closest("textarea,input,select,[contenteditable]")) {
+            markUserInput();
+            pauseTimelineFollow();
+          }
+        }}
+        data-live-follow={followingTurn || timelineFollower.running ? "true" : undefined}
+        className="chat-messages project-chat-messages flex-1 overflow-y-auto overflow-x-hidden"
         style={{ fontSize: "var(--text-body)" }}
       >
         {!hasMessages ? (
@@ -3203,6 +3238,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
                       userBubble={userBubble}
                       onPin={handlePin}
                       onRegenerate={handleRegenerate}
+                      entrance={animateSent}
                       busy={busy}
                       onContextMenu={handleMsgContextMenu}
                       sid={sid}
@@ -3275,7 +3311,8 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
           空态时 flex-1 垂直居中基础上再上移 195px(视觉重心偏上;补偿输入卡片底部间距 +10px 后内容变高、居中位上移的 5px),有消息后回底部(shrink-0);
           首条消息发送时输入卡片包裹层 FLIP 动画平滑下移 */}
       <div
-        className={`relative ${(!hasMessages || leavingStartCard) ? "flex-1 flex flex-col justify-center" : "shrink-0"}`}
+        ref={composerRef}
+        className={`relative ${floatingComposer ? "project-chat-composer shrink-0" : "flex-1 flex flex-col justify-center"}`}
         style={!hasMessages && !leavingStartCard ? {
           transform: window.electronAPI?.platform === "win32"
             ? "translateY(calc(-195px - clamp(0px, 6vh - 43.2px, 24px) - var(--chat-composer-lift) / 2))"
@@ -3308,36 +3345,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
           sessionId={sidRef.current}
           projectPath={projectPath || getWorkspaceDir()}
           onClose={() => setStatsAnchor(null)}
-          onCompress={() => { setStatsAnchor(null); setCompactDialog({ source: "manual" }); }}
-        />
-      )}
-      {compactDialog && (
-        <CompactionDialog
-          title={compactDialog.source === "auto"
-            ? uiText("ui.ChatPanel.thisSessionReachedTheCompactionThresholdWhat", { v0: compactDialog.threshold ?? DEFAULT_CONTEXT_THRESHOLD })
-            : uiText("ui.ChatPanel.compactThisSessionSContext")}
-          countdown={compactDialog.source === "auto"
-            ? { total: 60, onExpire: handleImmediateCompact }
-            : undefined}
-          onImmediate={handleImmediateCompact}
-          onWithInstructions={(instructions) => {
-            doCompact(instructions || undefined);
-            setCompactDialog(null);
-          }}
-          onWriteHandoff={() => {
-            sendText(HANDOFF_PROMPT);
-            setCompactDialog(null);
-          }}
-          onDefer={() => {
-            // 下次回复完(agent:exit)重置阈值防重 → 重新弹窗走同样流程
-            rearmAfterExitRef.current = true;
-            setCompactDialog(null);
-          }}
-          onClose={() => {
-            // 直接关闭同「稍后」:下次回复完重置阈值防重,再涨到阈值会重新询问
-            rearmAfterExitRef.current = true;
-            setCompactDialog(null);
-          }}
+          onCompress={confirmCompact}
         />
       )}
       {imageRecovery && (
@@ -3405,6 +3413,7 @@ interface MemoChatMessageProps {
   /** 本会话是否处于回合中（重新生成入口的临时不可用判据，与编辑入口同一套） */
   busy: boolean;
   userBubble: (msg: ChatMessage, actions: UserBubbleActionProps) => JSX.Element;
+  entrance?: (node: HTMLElement | null, id: number) => void;
   onPin: (text: string,entryId?:string) => void;
   /** 重新生成这条回答（撤回它的提问后用原文重发） */
   onRegenerate: (msg: ChatMessage) => void;
@@ -3412,7 +3421,7 @@ interface MemoChatMessageProps {
   sid: string;
 }
 
-export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, runningSlices, onInspectProcess, processActive, processInterrupted, conclusions, streaming, busy, userBubble, onPin, onRegenerate, onContextMenu, sid }: MemoChatMessageProps) {
+export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, runningSlices, onInspectProcess, processActive, processInterrupted, conclusions, streaming, busy, userBubble, entrance, onPin, onRegenerate, onContextMenu, sid }: MemoChatMessageProps) {
   useUiLocale();
   const mainNickname = useConversationStore(state => state.config?.main.nickname ?? "Mint");
   // 指令型系统消息的展开/收起（事件型不折叠——无此 state 参与）
@@ -3599,7 +3608,7 @@ export const MemoChatMessage = memo(function MemoChatMessage({ msg, located, run
       <div className="msg-in msg-in-user" onContextMenu={(e) => onContextMenu(msg, e)}>
         <div className="flex justify-end">
           {/* The bubble follows its content; the footer can extend left without widening it. */}
-          <div className="user-message-shell relative shrink-0 min-w-0" data-location-edge="end" data-chat-located={located || undefined} {...actionEvents}>
+          <div className="user-message-shell relative shrink-0 min-w-0" ref={node => entrance?.(node, msg.id)} data-location-edge="end" data-chat-located={located || undefined} {...actionEvents}>
             {userBubble(msg, { text: copyText, onPin, sid, visible: actionsShown })}
           </div>
         </div>

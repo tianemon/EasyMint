@@ -23,8 +23,10 @@ describe("English interface coverage", () => {
     await uiI18n.changeLanguage("en");
     const providers = renderToStaticMarkup(createElement(ProvidersTab));
     const chat = renderToStaticMarkup(createElement(ChatTab));
+    expect(chat).toContain("New chat defaults</h3>");
+    expect(chat).toContain("Chat display and management</h3>");
     for (const title of ["Default thinking level", "Default permission mode"]) {
-      expect(chat).toContain(title + "</h3>");
+      expect(chat).toContain(title + "</h4>");
       expect(providers).not.toContain(title);
     }
     expect(providers).toContain("Web access");

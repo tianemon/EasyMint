@@ -142,17 +142,22 @@ it.each(["nested","legacy"])("restores the built-in project directory after clea
   expect(disk.defaultProjectDir).toBeUndefined();
 });
 
-it("uses one Mint reminder across models and upgrades the old default only once", () => {
+it("uses the same live chat compaction threshold as settings and upgrades the old default only once", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "em-threshold-")); dirs.push(dir);
   const store = new Store(dir);
   expect(store.getSettings().contextThreshold).toBe(85);
+  expect(store.getContextThreshold()).toBe(85);
   const file = path.join(dir, "em-settings.json");
   for (const value of [65, 75]) {
     fs.writeFileSync(file, JSON.stringify({ session: { compactThreshold: value } }));
     expect(store.getSettings().contextThreshold).toBe(value === 75 ? 85 : value);
+    expect(store.getContextThreshold()).toBe(store.getSettings().contextThreshold);
   }
   store.saveSettings({ ...store.getSettings(), contextThreshold: 75 });
   expect(new Store(dir).getSettings().contextThreshold).toBe(75);
+  expect(store.getContextThreshold()).toBe(75);
+  store.saveSettings({ ...store.getSettings(), contextThreshold: 80 });
+  expect(store.getContextThreshold()).toBe(80);
 });
 
 it("网页链接默认内置，双向持久化并拒绝无效写入", () => {

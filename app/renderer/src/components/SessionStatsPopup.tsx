@@ -1,3 +1,4 @@
+import { Bot, Gauge, Layers, Sigma, UserRound, Wrench, type LucideIcon } from "lucide-react";
 import { DialogCloseButton } from "./ui/DialogCloseButton";
 import { useChatStore } from "../stores/chat-store";
 import { formatNumber } from "../lib/locale-format";
@@ -25,11 +26,20 @@ interface SessionStats {
 }
 
 /** 一行「名称 —— 数值」：没有值就只留名称（空会话的形态） */
-function Row({ label, value, title, emphasis = false }: { label: string; value?: string; title?: string; emphasis?: boolean }): JSX.Element {
+function Row({ label, value, title, emphasis = false, icon: Icon }: {
+  label: string;
+  value?: string;
+  title?: string;
+  emphasis?: boolean;
+  icon?: LucideIcon;
+}): JSX.Element {
   return (
-    <div className="flex items-baseline justify-between gap-5" data-em-tooltip={value ? title : undefined}>
-      <span className="text-text-secondary">{label}</span>
-      {value ? <span className={`shrink-0 text-right text-text-primary tabular-nums ${emphasis ? "font-medium" : ""}`}>{value}</span> : null}
+    <div className="flex items-center justify-between gap-5" data-em-tooltip={value ? title : undefined}>
+      <span className={`flex items-center gap-1.5 ${emphasis ? "font-semibold text-text-primary" : "text-text-secondary"}`}>
+        {Icon && <Icon size={14} strokeWidth={1.75} className="shrink-0 text-text-muted" aria-hidden="true" />}
+        {label}
+      </span>
+      {value ? <span className={`shrink-0 text-right text-text-primary tabular-nums ${emphasis ? "font-semibold" : "font-medium"}`}>{value}</span> : null}
     </div>
   );
 }
@@ -99,63 +109,68 @@ export function SessionStatsPopup({ anchor, sessionId, projectPath, onClose, onC
       <div ref={panel} aria-label={uiText("ui.SessionStatsPopup.sessionStatistics")}
         className="fixed w-max min-w-[min(200px,calc(100vw-16px))] max-w-[min(320px,calc(100vw-16px))] overflow-y-auto bg-[var(--modal-fill)] rounded-[var(--radius-lg)] px-3 pt-1 pb-2.5 shadow-2xl"
         style={placement ?? {visibility: "hidden"}}>
-        <div className="flex items-center justify-between gap-5 mb-2 session-stats-header">
-          <span className="text-sm leading-6 font-medium text-text-primary">{uiText("ui.SessionStatsPopup.sessionStatistics")}</span>
+        <div className="flex items-center justify-between gap-5 mt-1 mb-2.5 session-stats-header">
+          <h2 className="text-sm leading-6 font-medium text-text-primary">{uiText("ui.SessionStatsPopup.sessionStatistics")}</h2>
           <DialogCloseButton onClick={onClose} />
         </div>
 
         <div className="space-y-3 text-xs">
           <div className="space-y-1.5">
-            {[
-              { label: uiText("ui.SessionStatsPopup.userMessages"), value: count(stats?.userMessages) },
-              { label: uiText("ui.SessionStatsPopup.aiResponses"), value: count(stats?.assistantMessages) },
-              { label: uiText("ui.SessionStatsPopup.toolCalls"), value: count(stats?.toolCalls) },
-              { label: uiText("ui.SessionStatsPopup.activityTotal"), value: count(activityTotal) },
-            ].map(({ label, value }) => (
-              <Row key={label} label={label} value={value} emphasis />
-            ))}
+            <Row icon={UserRound} label={uiText("ui.SessionStatsPopup.userMessages")} value={count(stats?.userMessages)} />
+            <Row icon={Bot} label={uiText("ui.SessionStatsPopup.aiResponses")} value={count(stats?.assistantMessages)} />
+            <Row icon={Wrench} label={uiText("ui.SessionStatsPopup.toolCalls")} value={count(stats?.toolCalls)} />
+            <Row icon={Sigma} label={uiText("ui.SessionStatsPopup.activityTotal")} value={count(activityTotal)} emphasis />
           </div>
 
-          <div className="pt-3">
-            <div className="text-text-secondary mb-2">{uiText("ui.SessionStatsPopup.tokenUsage")}</div>
+          <div className="-mx-1.5 rounded-[var(--radius-lg)] bg-[var(--surface-inset)] px-1.5 py-2">
+            <h3 className="mb-2 flex items-center gap-1.5 font-semibold text-text-primary">
+              <Layers size={14} className="text-text-muted" aria-hidden="true" />
+              {uiText("ui.SessionStatsPopup.tokenUsage")}
+            </h3>
             <div className="space-y-1">
               <Row label={uiText("ui.SessionStatsPopup.input")} value={tokens(stats?.tokens.input)} />
               <Row label={uiText("ui.ChatPanel.output")} value={tokens(stats?.tokens.output)} />
               {!!stats?.tokens.cacheRead && <Row label={uiText("ui.SessionStatsPopup.cacheRead")} value={tokens(stats.tokens.cacheRead)} />}
               {!!stats?.tokens.cacheWrite && <Row label={uiText("ui.SessionStatsPopup.cacheWrite")} value={tokens(stats.tokens.cacheWrite)} />}
-              {/* 子分割线：比段落分割线更淡，表示「这是上面这一组的合计」 */}
-              <div className="pt-1 mt-1">
+              <div className="pt-1">
                 <Row label={uiText("ui.SessionStatsPopup.total")} value={tokens(stats?.tokens.total)} emphasis />
               </div>
             </div>
           </div>
 
           {stats?.contextUsage && (
-            <div className="pt-3 space-y-1">
-              <div className="text-text-secondary mb-1">{uiText("ui.SessionStatsPopup.contextUsage")}</div>
+            <div className="space-y-1">
+              <h3 className="mb-2 flex items-center gap-1.5 font-semibold text-text-primary">
+                <Gauge size={14} className="text-text-muted" aria-hidden="true" />
+                {uiText("ui.SessionStatsPopup.contextUsage")}
+              </h3>
               <Row label={uiText("ui.SessionStatsPopup.share")} value={fmtPct(stats.contextUsage.percent)} />
               <Row label={uiText("ui.SessionStatsPopup.used")} value={tokens(stats.contextUsage.tokens)} />
               <Row label={uiText("ui.SessionStatsPopup.limit")} value={formatTokenWindow(stats.contextUsage.contextWindow)} />
             </div>
           )}
 
-          <div className="pt-3">
+          <div className="space-y-2">
             <Row
               label={uiText("ui.ChatInput.averageCacheHitRate").trim()}
               value={cacheRate !== null ? `${cacheRate}%` : undefined}
               title={uiText("ui.ChatInput.includesColdStartTurnsProviderCachesMay")}
             />
+            {cacheRate !== null && (
+              <div className="h-1 overflow-hidden rounded-full bg-[var(--surface-selected)]" aria-hidden="true">
+                <div className="h-full rounded-full bg-accent" style={{ width: `${cacheRate}%` }} />
+              </div>
+            )}
           </div>
 
           {onCompress && (
-            <div className="pt-2 flex justify-end">
-              <button
-                type="button"
-                onClick={onCompress}
-                className="h-6 px-2 rounded-[var(--radius-lg)] bg-surface-alt hover:bg-surface-hover focus-visible:bg-surface-hover text-xs text-text-secondary hover:text-text-primary"
-              >
-                {uiText("ui.SessionStatsPopup.compactSession")}</button>
-            </div>
+            <button
+              type="button"
+              onClick={onCompress}
+              className="session-stats-compress h-8 w-full rounded-[var(--radius-lg)] text-xs font-medium"
+            >
+              {uiText("ui.SessionStatsPopup.compactSession")}
+            </button>
           )}
         </div>
       </div>

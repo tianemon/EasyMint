@@ -68,6 +68,7 @@ import { FileService } from "./services/file-service";
 import { AgentService } from "./services/agent-service";
 import { installLinkBrowser } from "./services/link-browser";
 import { installInputEditMenu } from "./services/input-edit-menu";
+import { installWorkspaceMenu, showWorkspaceAbout } from "./services/workspace-menu";
 import { Store } from "./services/store";
 import { getNativeConfig } from "./services/native-config";
 import { armSessionDirReady, primeSessionManagerClass } from "./services/pi-session-dir";
@@ -112,6 +113,21 @@ let desktopTray:DesktopTray|undefined;
 let miBoController:SetupController|undefined;
 let desktopCompanion:MiBoDesktopCompanion|undefined;
 let lastCompanionWorkspace:BrowserWindow|undefined;
+
+async function openApplicationAbout(checkUpdates: boolean) {
+  const focused = BrowserWindow.getFocusedWindow();
+  const target = [focused, lastCompanionWorkspace, ...BrowserWindow.getAllWindows()].find(
+    win => win && !win.isDestroyed() && isMiBoWorkspace(win.webContents),
+  ) ?? await createWindow(undefined, true);
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
+  if (target.webContents.isLoadingMainFrame()) {
+    target.webContents.once("did-finish-load", () => showWorkspaceAbout(target, checkUpdates));
+  } else {
+    showWorkspaceAbout(target, checkUpdates);
+  }
+}
 async function openCompanionWorkspace():Promise<void> {
   const isWorkspace=(window:BrowserWindow|undefined):window is BrowserWindow=>
     !!window&&!window.isDestroyed()&&!window.webContents.isDestroyed()&&isMiBoWorkspace(window.webContents);
@@ -229,6 +245,7 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
 
   // Windows 自绘按钮需要最大化状态：主进程监听并广播
   if (process.platform === "win32") {
+    installWorkspaceMenu(window, () => { void createWindow("/?fresh=1"); });
     window.on("maximize", () => window.webContents.send("win:maximized-changed", true));
     window.on("unmaximize", () => window.webContents.send("win:maximized-changed", false));
   }
@@ -532,6 +549,9 @@ app.whenReady().then(async () => {
     const lastId = tempStore.getLastProjectId();
     if (lastId) startHash = `/project/${lastId}`;
   }
+  // Suppress the stock menu before creating any window. Each Windows workspace
+  // installs its own hidden command menu for the custom caption and shortcuts.
+  if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   const mainWindow = await createWindow(startHash, true);
   // 首屏渲染完成后再放行「SDK 预热 + 旧会话目录迁移」——两者都要读大量文件，
   // 排在建窗口前面只会把首帧推后（见 runAfterFirstPaint 注释）。
@@ -545,13 +565,14 @@ app.whenReady().then(async () => {
   // 兜底：即使窗口创建/加载环节出意外，也不能让会话目录门永远不开（否则会话列表恒空）。
   setTimeout(openSessionBootGate, 15000).unref?.();
 
-  const updateApplicationMenu = () => {
-    if (process.platform === "darwin") {
+  if (process.platform === "darwin") {
+    const updateApplicationMenu = () => {
       const template: Electron.MenuItemConstructorOptions[] = [
         {
           label: "EasyMint",
           submenu: [
-            { role: "about" as const },
+            { label: t("menu.about"), click: () => { void openApplicationAbout(false); } },
+            { label: t("about.checkUpdates"), click: () => { void openApplicationAbout(true); } },
             { type: "separator" as const },
             { role: "quit" as const },
           ],
@@ -572,13 +593,10 @@ app.whenReady().then(async () => {
         { label: t("menu.view"), submenu: [{ role: "reload" as const }, { role: "toggleDevTools" as const }, { type: "separator" as const }, { role: "zoomIn" as const }, { role: "zoomOut" as const }, { role: "resetZoom" as const }] },
       ];
       Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-    } else {
-      // Windows/Linux：移除 Electron 默认菜单栏（File/Edit/View/Window/Help），与 macOS 观感一致
-      Menu.setApplicationMenu(null);
-    }
-  };
-  updateApplicationMenu();
-  mainUiI18n.on("languageChanged", updateApplicationMenu);
+    };
+    updateApplicationMenu();
+    mainUiI18n.on("languageChanged", updateApplicationMenu);
+  }
 });
 
 app.on("window-all-closed", () => {
