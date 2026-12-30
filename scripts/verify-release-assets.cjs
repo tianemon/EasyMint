@@ -20,7 +20,11 @@ async function verifyReleaseAssets(dir, platform, arch, version) {
   const sizes = new Map();
   const assets = [manifest];
   for (const suffix of suffixes) {
-    const name = `EasyMint-${os}-${arch}-${version}.${suffix}`;
+    // electron-builder uses the target's architecture spelling for Linux packages.
+    const artifactArch = platform === "linux" && arch === "x64"
+      ? ({ AppImage: "x86_64", deb: "amd64" }[suffix] ?? arch)
+      : arch;
+    const name = `EasyMint-${os}-${artifactArch}-${version}.${suffix}`;
     const stat = fs.lstatSync(path.join(dir, name));
     if (!stat.isFile() || !stat.size) throw Error("Empty or invalid asset: " + name);
     assets.push(name);

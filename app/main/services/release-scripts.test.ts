@@ -70,14 +70,14 @@ it("reuses documentation or version-only evidence without masking shipped Markdo
 });
 
 it.each([
-  ["darwin", "macos", "latest-mac.yml", ["zip", "dmg", "zip.blockmap", "dmg.blockmap"]],
-  ["win32", "windows", "latest.yml", ["exe", "zip", "exe.blockmap"]],
-  ["linux", "linux", "latest-linux.yml", ["AppImage", "deb", "tar.gz"]],
-] as const)("checks the actual %s payload, not just the primary filename", async (platform, osName, manifest, extensions) => {
+  ["darwin", "latest-mac.yml", ["macos-x64.zip", "macos-x64.dmg", "macos-x64.zip.blockmap", "macos-x64.dmg.blockmap"]],
+  ["win32", "latest.yml", ["windows-x64.exe", "windows-x64.zip", "windows-x64.exe.blockmap"]],
+  ["linux", "latest-linux.yml", ["linux-x86_64.AppImage", "linux-amd64.deb", "linux-x64.tar.gz"]],
+] as const)("checks the actual %s payload, not just the primary filename", async (platform, manifest, artifacts) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "em-release-"));
   const version = "1.2.3";
   try {
-    const assets = extensions.map(ext => "EasyMint-" + osName + "-x64-" + version + "." + ext);
+    const assets = artifacts.map(name => "EasyMint-" + name.replace(".", "-" + version + "."));
     for (const file of assets) writeFileSync(path.join(dir, file), file);
     const files = assets.slice(0, 2).map(url => ({
       url, size: Buffer.byteLength(url), sha512: createHash("sha512").update(url).digest("base64"),
