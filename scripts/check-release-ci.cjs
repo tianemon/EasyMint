@@ -4,7 +4,7 @@ const { isDeepStrictEqual } = require("node:util");
 
 function equivalentInputs(paths, read) {
   for (const file of paths) {
-    if (file.startsWith("docs/") || /^[^/]+\.md$/.test(file)) continue;
+    if (file.startsWith("docs/") || file.startsWith("guides/") || /^[^/]+\.md$/.test(file)) continue;
     if (file !== "package.json" && file !== "package-lock.json") return false;
     const stripped = raw => {
       const data = JSON.parse(raw);

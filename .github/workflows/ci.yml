@@ -4,10 +4,14 @@ name: CI
 on:
   push:
     branches: ['**']
-    paths-ignore: ['*.md', 'docs/**']
+    paths-ignore: ['*.md', 'docs/**', 'guides/**']
   pull_request:
-    paths-ignore: ['*.md', 'docs/**']
+    paths-ignore: ['*.md', 'docs/**', 'guides/**']
   workflow_dispatch:
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

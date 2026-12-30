@@ -57,7 +57,7 @@ it("ignores PR merge runs and checks the latest matching source, including a fai
 });
 
 it("reuses documentation or version-only evidence without masking shipped Markdown or dependency drift", () => {
-  const paths = ["CHANGELOG.md", "docs/index.html", "package.json", "package-lock.json"];
+  const paths = ["CHANGELOG.md", "docs/index.html", "guides/workspace.md", "package.json", "package-lock.json"];
   const read = (ref: string, file: string, dependency = "1.0.0") => JSON.stringify({
     version: ref,
     ...(file === "package-lock.json" ? { packages: { "": { version: ref }, lib: { version: dependency } } } : {}),
@@ -103,4 +103,57 @@ it.each([
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("publishes only the verified draft and creates no tag when an uploaded installer differs", async () => {
+  const { publish } = load("./scripts/publish-desktop.cjs");
+  const { version } = load("./package.json");
+  const sha = "a".repeat(40);
+  const tag = "v" + version;
+  const candidate = { GITHUB_SHA: sha, GITHUB_REPOSITORY: "org/project", GITHUB_REF: "refs/heads/main", RELEASE_TAG: tag, RELEASE_NOTES: "release" };
+  const dir = mkdtempSync(path.join(os.tmpdir(), "em-draft-"));
+  const files: string[] = [];
+  let damaged = true;
+  let draft = false;
+  const operations: string[] = [];
+  function gh(...args: string[]) {
+    const [kind, action] = args;
+    if (kind === "api") {
+      if (action.includes("/git/ref/")) return JSON.stringify({ object: { sha } });
+      if (action === "--method") operations.push("tag");
+      return "";
+    }
+    if (action === "create") draft = true;
+    if (action === "edit") draft = false;
+    if (action === "upload") {
+      files.push(...args.slice(args.indexOf("--clobber") + 1).map(file => path.basename(file)));
+    }
+    if (action === "view") return JSON.stringify({
+      isDraft: draft, isPrerelease: false, targetCommitish: sha, tagName: tag,
+      assets: files.map(name => ({
+        name, state: "uploaded", size: 1,
+        digest: "sha256:" + createHash("sha256").update(damaged && name.endsWith(".exe") ? "z" : "x").digest("hex"),
+      })),
+    });
+    operations.push(action);
+    return "";
+  }
+  try {
+    await publish(candidate, true, gh, dir);
+    expect(operations).toEqual([]);
+    await expect(publish(candidate, false, gh, dir)).rejects.toThrow();
+    expect(operations).toEqual([]);
+    const { platformFiles } = load("./scripts/verify-release-assets.cjs");
+    for (const platform of ["darwin", "linux", "win32"]) {
+      const arch = platform === "darwin" ? "arm64" : "x64";
+      for (const file of platformFiles(platform, arch, version)) writeFileSync(path.join(dir, file), "x");
+    }
+    await expect(publish(candidate, false, gh, dir)).rejects.toThrow(/digest/);
+    expect(operations).toEqual(["create", "upload"]);
+    expect(files).toHaveLength(13);
+    damaged = false;
+    operations.length = files.length = 0;
+    await publish(candidate, false, gh, dir);
+    expect(operations).toEqual(["create", "upload", "tag", "edit"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

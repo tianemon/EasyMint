@@ -1,15 +1,23 @@
 name: Build & Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Verify and publish this stable version from main (vX.Y.Z)
+        type: string
+        required: true
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   prepare:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -23,11 +31,18 @@ jobs:
           node-version: '22'
       - name: Check release versions and extract notes
         id: extract
-        run: node scripts/check-release-tag.cjs
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: node scripts/check-release-tag.cjs "$RELEASE_TAG"
       - name: Reuse branch CI for the release candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-release-ci.cjs
+      - name: Check candidate tip and unused version before packaging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: node scripts/publish-desktop.cjs --preflight
       - name: Build the shared mobile Web and check its output once
         working-directory: resources/em-mobile-web
         env:
@@ -92,6 +107,7 @@ jobs:
           compression-level: 0
           path: ${{ steps.assets.outputs.files }}
 
+  # Only this job may create the stable tag. A rerun downloads the same verified artifacts.
   publish:
     permissions:
       actions: read
@@ -99,50 +115,43 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: dist-electron
 
-      - name: Verify installers and update manifests
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist-electron
-          shopt -s nullglob
-          release_version="${GITHUB_REF_NAME#v}"
-          for pattern in "EasyMint-macos-*-$release_version.dmg" "EasyMint-macos-*-$release_version.zip" "EasyMint-windows-*-$release_version.exe" "EasyMint-windows-*-$release_version.zip" "EasyMint-linux-*-$release_version.AppImage" "EasyMint-linux-*-$release_version.deb" "EasyMint-linux-*-$release_version.tar.gz" "*-$release_version.dmg.blockmap" "*-$release_version.zip.blockmap" "*-$release_version.exe.blockmap"; do
-            files=( $pattern )
-            if [ "${#files[@]}" -eq 0 ]; then
-              echo "::error::Missing release file matching $pattern"
-              exit 1
-            fi
-          done
-          for manifest in latest-mac.yml latest.yml latest-linux.yml; do
-            version=$(awk '$1 == "version:" { print $2; exit }' "$manifest")
-            if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
-              echo "::error::$manifest version '$version' does not match $GITHUB_REF_NAME"
-              exit 1
-            fi
-            asset=$(awk '$1 == "path:" { print $2; exit }' "$manifest")
-            if [ -z "$asset" ] || [ "$asset" != "${asset##*/}" ] || [ ! -s "$asset" ]; then
-              echo "::error::$manifest references a missing release asset '$asset'"
-              exit 1
-            fi
-          done
-
-      - name: Upload release draft
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ github.ref_name }}
-          body: ${{ needs.prepare.outputs.notes }}
-          files: dist-electron/*
-          fail_on_unmatched_files: true
-          draft: true
-
-      - name: Publish release
+      - name: Verify all three outputs, upload a draft, then tag and publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_NOTES: ${{ needs.prepare.outputs.notes }}
+        run: node scripts/publish-desktop.cjs
 
+  gitee:
+    needs: publish
+    if: vars.GITEE_MIRROR == 'on'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gitee-mirror.yml
+    with:
+      release_tag: ${{ inputs.release_tag }}
+    secrets:
+      GITEE_USER: ${{ secrets.GITEE_USER }}
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+
+  winget:
+    needs: publish
+    permissions:
+      contents: read
+    uses: ./.github/workflows/winget.yml
+    with:
+      release_tag: ${{ inputs.release_tag }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

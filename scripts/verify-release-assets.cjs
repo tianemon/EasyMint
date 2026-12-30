@@ -3,7 +3,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { parse } = require("yaml");
 
 const outputs = {
   darwin: ["latest-mac.yml", "macos", "dmg", "zip", "dmg.blockmap", "zip.blockmap"],
@@ -11,24 +10,30 @@ const outputs = {
   linux: ["latest-linux.yml", "linux", "AppImage", "deb", "tar.gz"],
 };
 
-async function verifyReleaseAssets(dir, platform, arch, version) {
+function platformFiles(platform, arch, version) {
   const [manifest, os, ...suffixes] = outputs[platform];
+  return [manifest, ...suffixes.map(suffix => {
+    // electron-builder uses the target's architecture spelling for Linux packages.
+    const artifactArch = platform === "linux" && arch === "x64"
+      ? ({ AppImage: "x86_64", deb: "amd64" }[suffix] ?? arch)
+      : arch;
+    return `EasyMint-${os}-${artifactArch}-${version}.${suffix}`;
+  })];
+}
+
+async function verifyReleaseAssets(dir, platform, arch, version) {
+  const assets = platformFiles(platform, arch, version);
+  const [manifest, ...installers] = assets;
+  const { parse } = require("yaml");
   const info = parse(fs.readFileSync(path.join(dir, manifest), "utf8"));
   if (info?.version !== version || !Array.isArray(info.files) || !info.files.length) {
     throw Error("Wrong version or empty file list in " + manifest);
   }
   const sizes = new Map();
-  const assets = [manifest];
-  for (const suffix of suffixes) {
-    // electron-builder uses the target's architecture spelling for Linux packages.
-    const artifactArch = platform === "linux" && arch === "x64"
-      ? ({ AppImage: "x86_64", deb: "amd64" }[suffix] ?? arch)
-      : arch;
-    const name = `EasyMint-${os}-${artifactArch}-${version}.${suffix}`;
+  for (const name of installers) {
     const stat = fs.lstatSync(path.join(dir, name));
     if (!stat.isFile() || !stat.size) throw Error("Empty or invalid asset: " + name);
-    assets.push(name);
-    if (!suffix.endsWith(".blockmap")) sizes.set(name, stat.size);
+    if (!name.endsWith(".blockmap")) sizes.set(name, stat.size);
   }
   const checked = new Map();
   for (const { url, sha512, size } of info.files) {
@@ -47,7 +52,7 @@ async function verifyReleaseAssets(dir, platform, arch, version) {
   return assets;
 }
 
-module.exports = { verifyReleaseAssets };
+module.exports = { verifyReleaseAssets, platformFiles };
 if (require.main === module) {
   verifyReleaseAssets("dist-electron", process.platform, process.arch, require("../package.json").version)
     .then(assets => {
