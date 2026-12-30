@@ -65,8 +65,14 @@ Files stay in the project folder; project configuration and to-dos are under `.e
 The mobile app uses two separate connections:
 
 - **Desktop projects and development sessions:** Keep EasyMint running and connect both devices to the same local network. Open **Toolbox → Connect phone** on desktop, scan the code, verify the six-digit number and confirm on the computer. You can then browse projects and sessions, send messages and see progress.
-- **MiBo chat:** Pair the phone with EasyMint first, then scan the phone-pairing code under **MiBo Settings → Devices** on desktop and approve the request on the computer. Android then connects directly to the selected MiBo host. If the self-hosted server is reachable, chatting, working with files on that server, and receiving results do not require the desktop computer to stay on. Work on the desktop computer itself still requires it to be online and authorized.
+- **MiBo chat:** Pair the phone with EasyMint first, then scan the phone-pairing code under **Settings → MiBo → Host and devices** on desktop and approve the request on the computer. Android then connects directly to the selected MiBo host. If the self-hosted server is reachable, chatting, working with files on that server, and receiving results do not require the desktop computer to stay on. Work on the desktop computer itself still requires it to be online and authorized.
 - **Mobile browser:** Enable phone browser access in EasyMint settings and use its separate pairing code.
+
+### Updating paired devices
+
+Keep the existing pairings. Update EasyMint on the computer to use project cards and view its scheduled tasks from a phone. If MiBo runs as a separate service, update the original instance from MiBo settings on a computer with management access. Check the host version and your existing chats after reconnecting. See the [host update guide](../resources/mibo/README.md#已部署主机的更新) (Chinese).
+
+For an Android phone and a Mac hosting MiBo locally, turn on remote access under **Settings → MiBo → Host and devices**. Open the paired app once on the same network. The Mac must stay awake with EasyMint and MiBo running. Project pairing still uses the local network.
 
 [Download the Android APK](https://github.com/tianemon/EasyMintMobile/releases/latest) · [Pair Android with MiBo](../resources/mibo/README.md#android-连接-mibo) (Chinese). No public iOS installer is available.
 
