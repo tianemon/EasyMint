@@ -94,7 +94,8 @@ jobs:
           status=$(curl -sS --max-time 30 --output "$RUNNER_TEMP/gitee-result.json" --write-out '%{http_code}' \
             "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}")
           case "$status" in
-            200) EXISTING_ID=$(jq -er '.id' "$RUNNER_TEMP/gitee-result.json") ;;
+            # Gitee also returns HTTP 200 with JSON null for a missing release.
+            200) EXISTING_ID=$(jq -er 'if . == null then "" else .id | select(type == "number" and . > 0) end' "$RUNNER_TEMP/gitee-result.json") ;;
             404) EXISTING_ID="" ;;
             *) echo "::error::Gitee release lookup returned HTTP $status"; exit 1 ;;
           esac
