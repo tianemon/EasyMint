@@ -1,4 +1,3 @@
-import { DEFAULT_CONTEXT_THRESHOLD } from "@shared/platform-presets";
 import {DEFAULT_MIBO_COMPOSER_GLOW,readMiBoComposerGlow,type MiBoComposerGlow} from "@shared/mibo-composer-appearance";
 import { appMessage } from "../lib/i18n";
 import { uiText } from "../lib/i18n";
@@ -97,7 +96,6 @@ interface SettingsState {
   /** 模型显示名映射(键 = 请求标识):自添加模型显示声明的名称,官方模型显示官方目录的 name */
   modelLabels: Record<string, string>;
   setupComplete: boolean;
-  contextThreshold: number;
   /** 全局聊天思考等级(新聊天会话初始默认,不控制 agent/task) */
   chatThinkingLevel: string;
   /** 全局默认权限模式(新聊天会话初始默认;输入条可临时切换,切换即更新默认) */
@@ -147,7 +145,6 @@ interface SettingsState {
   apiProviders: ApiProvidersData | null;
   setDefaultProjectDir: (dir: string) => void;
   setModel: (model: string) => void;
-  setContextThreshold: (pct: number) => void;
   setChatThinkingLevel: (level: string) => void;
   setChatPermissionMode: (mode: "readonly" | "standard" | "full") => void;
   setSandboxDisabled: (disabled: boolean) => void;
@@ -193,7 +190,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   apiProviders: null,
 
   setupComplete: false,
-  contextThreshold: DEFAULT_CONTEXT_THRESHOLD,
   chatThinkingLevel: "medium",
   chatPermissionMode: "standard",
   sandboxDisabled: false,
@@ -229,10 +225,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setDefaultProjectDir: (dir) => {
     set({ defaultProjectDir: dir });
     window.electronAPI?.settings?.set?.("defaultProjectDir", dir);
-  },
-  setContextThreshold: (pct: number) => {
-    set({ contextThreshold: pct });
-    window.electronAPI?.settings?.set?.("contextThreshold", pct);
   },
   setChatThinkingLevel: (level: string) => {
     set({ chatThinkingLevel: level });
@@ -318,7 +310,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
           defaultProjectDir: settings.defaultProjectDir || "~/EasyMintProject",
           model: settings.model ?? "",
           availableModels: settings.availableModels ?? [],
-          contextThreshold: settings.contextThreshold ?? DEFAULT_CONTEXT_THRESHOLD,
           chatThinkingLevel: settings.chatThinkingLevel ?? "medium",
           chatPermissionMode: (settings.chatPermissionMode as "readonly" | "standard" | "full") ?? "standard",
           sandboxDisabled: Boolean(settings.sandboxDisabled),

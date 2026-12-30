@@ -9,9 +9,6 @@
 
 import type { ThinkingLevelValue } from "./thinking-levels";
 
-/** Project conversations share a percentage of the active model’s context window. */
-export const DEFAULT_CONTEXT_THRESHOLD = 85;
-
 /** 模型参数:显式声明的字段覆盖官方值,未写的字段跟随官方(写 models.json 的 modelOverrides) */
 export interface ModelParams {
   input?: Array<"text" | "image">;

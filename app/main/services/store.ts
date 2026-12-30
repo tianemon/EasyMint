@@ -1,4 +1,3 @@
-import { DEFAULT_CONTEXT_THRESHOLD } from "../../shared/platform-presets";
 import {readMiBoComposerGlow,type MiBoComposerGlow} from "../../shared/mibo-composer-appearance";
 import { parseMemorySettings, type MemorySettings } from "../../shared/memory";
 import type {ProjectRuleOwnership} from "./project-rule-files";
@@ -63,7 +62,6 @@ export interface Settings {
   importExternalSkills?: boolean;
   lastProjectId?: string;
   setupComplete?: boolean;
-  contextThreshold?: number;
   /** 全局聊天思考等级(仅作为新聊天会话的初始默认,不控制 agent/task) */
   chatThinkingLevel?: string;
   /** 全局默认权限模式(仅作为新聊天会话的初始默认,可临时切回) */
@@ -183,7 +181,6 @@ const EM_DEFAULTS = {
   skills: { policy: "selective", importExternal: false },
   setupComplete: false,
   defaultProjectDir: "~/EasyMintProject",
-  contextThreshold: DEFAULT_CONTEXT_THRESHOLD,
   sandboxDisabled: false,
 };
 
@@ -199,6 +196,7 @@ const EM_DEFAULTS = {
  * 写入时统一剔除——用户升级后随首次保存设置自动清干净。
  */
 const OBSOLETE_EM_FIELDS = [
+  "contextThreshold", "session.compactThreshold", "session.compactThresholdVersion",
   "builtinTools", "showThinking", "showToolUse", "terminalFontSize", "claudePath", "context1M",
   "chatFontSize", "chatListFontSize", "chatBubbleFontSize", "chatDetailFontSize",
   "glowThickness", "glowSpeed", "glowTailWidth", "glowTravel", "glowOrbitFade", "glowOrbitBlur",
@@ -238,13 +236,6 @@ function applyWebAccessChange(data: Record<string, unknown>, previous: WebAccess
   } else {
     deletePath(data, WEB_ACCESS_KEY_PATHS[change.provider]);
   }
-}
-
-function sessionThreshold(disk: Record<string, unknown>): number {
-  const value = getPath(disk, EM_PATH.sessionCompactThreshold) ?? disk.contextThreshold;
-  // Older versions persisted 75 on unrelated saves. Preserve an explicit 75 in v2.
-  if (value === 75 && !getPath(disk, EM_PATH.sessionCompactThresholdVersion)) return DEFAULT_CONTEXT_THRESHOLD;
-  return typeof value === "number" && value >= 60 && value <= 85 ? value : DEFAULT_CONTEXT_THRESHOLD;
 }
 
 export class Store {
@@ -395,11 +386,6 @@ export class Store {
     } finally { release(); }
   }
 
-  // Called at model boundaries. Avoid materializing unrelated provider settings.
-  getContextThreshold(): number {
-    return sessionThreshold(this.readEmSettings());
-  }
-
   getSettings(): Settings {
     // 磁盘是分组结构：先按 SETTINGS_FIELDS 展平成内存键（含旧扁平结构兜底），再叠加原生配置投影。
     const disk = this.readEmSettings();
@@ -419,7 +405,6 @@ export class Store {
       importExternalSkills: emData.importExternalSkills as boolean | undefined,
       setupComplete: emData.setupComplete as boolean | undefined,
       lastProjectId: emData.lastProjectId as string | undefined,
-      contextThreshold: sessionThreshold(disk),
       sandboxDisabled: Boolean(emData.sandboxDisabled),
       chatThinkingLevel: (emData.chatThinkingLevel as string) ?? "medium",
       chatPermissionMode: normalizeStoredPermissionMode(emData.chatPermissionMode),
@@ -539,7 +524,6 @@ export class Store {
         }
         if (isEmptyValue(raw)) continue;
         setPath(data, field, raw);
-        if (key === "contextThreshold") setPath(data, EM_PATH.sessionCompactThresholdVersion, 2);
       }
       // apiKeys 是一对多形态（结构化位置 + env 池）：值为 undefined 时不动磁盘，避免误清空已配置的 key
       if (settings.apiKeys !== undefined) applyApiKeysToDisk(data, settings.apiKeys);

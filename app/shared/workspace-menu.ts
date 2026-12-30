@@ -3,8 +3,8 @@ export const workspaceMenus = [
     id: "file", label: "menu.file",
     commands: [
       { id: "newWindow", label: "menu.newWindow", shortcut: "Ctrl+N" },
-      { id: "close", label: "menu.closeWindow", shortcut: "Ctrl+W", separatorBefore: true },
-      { id: "quit", label: "tray.quit", shortcut: "Ctrl+Q" },
+      { id: "close", label: "menu.closeWindow", shortcut: "Alt+F4", separatorBefore: true },
+      { id: "quit", label: "tray.quit" },
     ],
   },
   {

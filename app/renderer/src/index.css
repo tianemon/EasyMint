@@ -555,7 +555,6 @@ html[data-platform="win32"] {
 /* ── Dark mode overrides ──────────────────────────────── */
 [data-theme="dark"] .mobile-connection-guide,
 [data-theme="dark"] .creation-welcome .creation-welcome-action:hover { box-shadow: none; }
-[data-theme="dark"] .tab-v3:not(:disabled) { color: var(--color-text-primary); }
 
 
 /* ═══════════════════════════════════════════════════════
@@ -738,7 +737,7 @@ html[data-platform="win32"] .sb-drag-strip { display: none; }
   /* flex 子项可收缩（默认 min-width:auto 按内容撑开，长名称会把右侧菜单按钮顶出区域） */
   min-width: 0;
 }
-/* 项目名称超长处理：自适应宽度（上限 170px）裁剪层 + 滚动层（参照 tab-marquee 模式）
+/* 项目名称超长处理：自适应宽度（上限 170px）裁剪层 + 滚动层
    上限而非固定宽度——短名称时宽度贴内容，hover 高亮块不会被拖成一条长条；
    保留 170px 上限，为下箭头与项目菜单留出空间。 */
 .sb-project-name-clip { max-width: 170px; min-width: 0; overflow: hidden; }
@@ -1161,7 +1160,7 @@ html[data-platform="win32"] :is(.project-chat-area, .mintbot-chat) {
   --chat-preview-width: calc(0.85 * var(--chat-area-width));
 }
 
-/* ── TabBar v3 ────────────────────────────────── */
+/* ── MiBo 与项目标题栏 ────────────────────────────────── */
 .tabbar-v3 {
   position: relative;
   display: flex; align-items: stretch;
@@ -1184,55 +1183,6 @@ html[data-platform="darwin"] .chat-session-header { -webkit-app-region: drag; }
   overflow: hidden; white-space: nowrap;
   font-size: var(--text-sm); font-weight: 600; color: var(--color-text-primary);
 }
-.tab-v3 {
-  display: flex; align-items: center; /* flex 布局：× 与文字同行不换行 */
-  padding: 6px var(--s2); margin: 4px 0;
-  width: 14em;       /* 基准宽度 */
-  min-width: 60px;   /* 压缩下限，之后触发横向滚动（对齐旧版 180/60 逻辑） */
-  overflow: hidden; white-space: nowrap;
-  font-size: var(--text-xs); font-weight: 500; color: var(--color-text-muted);
-  cursor: pointer; border: none; background: var(--color-tab-active);
-  border-radius: var(--radius-lg); /* 选中/未选中圆角统一 */
-  transition: color 120ms var(--ease-smooth);
-  -webkit-app-region: no-drag;
-}
-.tab-v3:hover { color: var(--color-text-secondary); background: var(--color-sidebar-hover); }
-.tab-v3.active {
-  color: var(--color-text-primary); font-weight: 600;
-  background: transparent;
-  border-radius: var(--radius-lg); margin: 4px 0;
-}
-.tab-divider-v3 { width: 1px; background: var(--color-border); margin: 8px 0; flex-shrink: 0; }
-.tab-close-v3 {
-  margin-left: var(--s1);
-  width: 14px; height: 14px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  border-radius: var(--radius-lg);
-  font-size: var(--text-xs);
-  transition: background 120ms;
-  color: var(--color-text-muted);
-}
-.tab-close-v3:hover { background: var(--color-sidebar-hover); }
-/* 未选中 tab 底是 tab-active，与 sidebar-hover 几乎同色，需更深一档的 hover 反馈 */
-.tab-v3:not(.active) .tab-close-v3:hover {
-  background: color-mix(in oklab, var(--color-tab-active) 60%, var(--color-text-muted));
-}
-.tab-text-v3 {
-  flex: 1; min-width: 0;
-  overflow: hidden; /* 文字独立裁剪区，溢出内容不进入 × 区域 */
-}
-.tab-text-inner {
-  display: inline-block; white-space: nowrap;
-}
-.tab-v3:hover .tab-text-inner { animation: tab-marquee 4s linear infinite; }
-@keyframes tab-marquee {
-  0%,15% { transform: translateX(0); }
-  /* min() 钳制：标题未超出可视区时位移为 0（不滚动），超出才向左滚动。
-     inner 的 100% = 文字实际宽度；可视文字宽 = 固定 12em - 左右 padding(16px) - ×区(22px)，
-     滚动终点让最后一个字完整露出 */
-  80%,100% { transform: translateX(min(0px, calc(14em - 100% - 38px))); }
-}
-
 /* ── StatusBar ──────────────────────────────── */
 .statusbar {
   display: flex; align-items: center; gap: var(--s2);

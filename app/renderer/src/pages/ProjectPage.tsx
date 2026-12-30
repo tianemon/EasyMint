@@ -9,7 +9,7 @@ import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Sidebar } from "../components/Sidebar";
 import { WorkspaceShell } from "../components/WorkspaceShell";
 import type { OpenSession } from "../components/SessionSearchDialog";
-import { TabBar } from "../components/TabBar";
+import { WorkspaceTitle } from "../components/WorkspaceTitle";
 import { ChatPanel } from "../components/ChatPanel";
 import { ImageViewer } from "../components/ImageViewer";
 import { shouldRememberProject } from "@shared/project-window";
@@ -379,7 +379,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
           const isActive = tab.id === activeTabId;
           if (tab.type === "chat") {
             return (
-              <div key={tab.id} className="absolute inset-0 transition-opacity duration-200" style={{ opacity: isActive ? 1 : 0, pointerEvents: isActive ? "auto" : "none" }}>
+              <div key={tab.id} inert={!isActive} className="absolute inset-0 transition-opacity duration-200" style={{ opacity: isActive ? 1 : 0, pointerEvents: isActive ? "auto" : "none" }}>
                 <ChatPanel
                   active={isActive}
                   projectPath={projectPath}
@@ -396,7 +396,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
                     return remaining;
                   })}
                   onSessionCreated={(sid) => {
-                    useTabStore.getState().updateTab(tab.id, { sessionId: sid, title: uiText("ui.App.newSession"), titleKey: "ui.App.newSession" });
+                    useTabStore.getState().updateTab(tab.id, { sessionId: sid });
                     setActiveSessionId(sid);
                     setSessionRefreshKey((k) => k + 1);
                   }}
@@ -407,7 +407,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
           }
           if (tab.type === "file") {
             return (
-              <div key={tab.id} className="absolute inset-0 transition-opacity duration-200" style={{ opacity: isActive ? 1 : 0, pointerEvents: isActive ? "auto" : "none" }}>
+              <div key={tab.id} inert={!isActive} className="absolute inset-0 transition-opacity duration-200" style={{ opacity: isActive ? 1 : 0, pointerEvents: isActive ? "auto" : "none" }}>
                 {/* 编辑器 chunk 加载期间留白（不是空态提示）：首次打开文件才有一次几十 ms 的空白 */}
                 <React.Suspense fallback={<div className="absolute inset-0" />}>
                   <EditorPanel filePath={tab.filePath} fileName={tab.title} />
@@ -453,7 +453,7 @@ function ProjectWorkspace({ projectId }: { projectId?: string }): JSX.Element {
             </button>
           </div>
         ) : <>
-        <TabBar />
+        <WorkspaceTitle />
 
         {/* tab 内容全部保持挂载、按 activeTabId 切显隐(不卸载)：卸载会丢会话/编辑器的组件内状态(输入框草稿、滚动位置) */}
         <div className="project-chat-area flex-1 min-h-0 relative">

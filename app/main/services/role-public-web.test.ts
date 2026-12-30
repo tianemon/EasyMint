@@ -52,7 +52,7 @@ it.each(["tavily", "deepseek"] as const)("retains legacy %s search and extractio
     store.updateWebAccessSettings({ action: "saveKey", provider: "doubao", key: "doubao-fixture" });
     expect(store.updateWebAccessSettings({ action: "select", provider: "baidu" }).availabilityChanged).toBe(false);
     store.updateWebAccessSettings({ action: "select", provider: "doubao" });
-    store.saveSettings({ ...store.getSettings(), contextThreshold: 80 });
+    store.saveSettings({ ...store.getSettings(), lastProjectId: "project-test" });
     const reopened = new Store(dir);
     expect(reopened.getWebAccessSettings()).toEqual({
       provider: "doubao", fetchProvider: legacyProvider,

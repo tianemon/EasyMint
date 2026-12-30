@@ -33,7 +33,6 @@ import { waitForAbortSettlement, settleSessionIdle } from "./abort-settlement";
 import { getConversationConfig, conversationPromptBlocks } from "./system-prompt-manager";
 import { UI_DESIGN_MODE_ID, type OutputMode } from "../../shared/collaboration";
 import { getActiveModel } from "./pi-init";
-import { clearChatCompactionRequest, requestChatCompaction } from "./chat-compaction";
 import { getNativeConfig } from "./native-config";
 import {resolveMintBotModel} from "./mintbot-model";
 import { createPiSession, resumePiSession, listPiSessions, getPiSessionDir, disposePiSession } from "./pi-session";
@@ -83,7 +82,6 @@ import { readSessionImageStats, type SessionImageStatsCache } from "./session-im
 import type { Model } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { renameSession, hasCustomTitle, readTitles } from "./session-service";
-import { createConversationTitleTool } from "./conversation-title-tool";
 import { findProjectSessionDraft, removeProjectSessionDraft } from "./project-session-drafts";
 import { buildProjectEnvSection, PERMISSION_RULES_PROMPT } from "./prompt-sections";
 import { resolveThinkingLevel, type ThinkingLevelValue } from "../../shared/thinking-levels";
@@ -151,7 +149,6 @@ interface ActiveChat {
   /** 本会话使用的供应商（查「按模型思考等级」用；缺省时按模型名全局匹配） */
   provider?: string;
   agentType?: "mint" | "designer";
-  initialTitle?: ReturnType<typeof createConversationTitleTool>;
   systemTitle?: string;
   assistantUuid: string;
   eventBuffer: PiChatEvent[];
@@ -163,6 +160,9 @@ interface ActiveChat {
   permissionRetirement?: Promise<void>;
   /** 本会话压缩次数（用于日志统计） */
   compactCount: number;
+  manualCompactPending?: boolean;
+  compactionNotifications?: Array<() => void>;
+  manualCompactionDone?: Promise<void>;
   /** 本次激活后的首个 API usage 已记录（只记数量，不记录提示词和参数内容）。 */
   firstUsageLogged?: boolean;
 }
@@ -1057,8 +1057,8 @@ export class AgentService {
     const bridge = createProjectRunEventBridge({ generationRate: createGenerationRateTracker(), onEvent: emitEvent },
       ({ result, error }) => { pendingResult = result; pendingError = error; });
     const unsub = session.subscribe((event: AgentSessionEvent) => {
+      if (chat && event.type === "compaction_start") chat.compactionNotifications ??= [];
       try {
-        if (event.type === "agent_end") chat?.initialTitle?.close();
         // Pi replaces images with placeholders for a text-only model. Record
         // this alongside the original blocks so reopening cannot claim they
         // were viewed; the attachment itself stays available in the transcript.
@@ -1067,11 +1067,9 @@ export class AgentService {
           (event.message as typeof event.message & { emImageInputOmitted?: boolean }).emImageInputOmitted = true;
         }
         if (event.type === "message_start" && event.message.role === "user") {
-          chat?.initialTitle?.onUserMessage();
           this.deliverNativeFollowUp(sessionId, chatId, session.getFollowUpMessages().length);
         }
         entryTracker.observe(event);
-        if (event.type === "compaction_start") clearChatCompactionRequest(session);
         bridge(event);
 
         // 首次请求输入体量的观测埋点：只记数量，不记提示词与参数内容。
@@ -1113,6 +1111,7 @@ export class AgentService {
         // ── 压缩追踪 ──
         if (chat && event.type === "compaction_end") {
           if (!event.aborted && event.result && !event.errorMessage) {
+            chat.manualCompactPending = false;
             chat.compactCount++;
             console.log(`[agent] compact #${chat.compactCount}: chatId=${chatId}`);
           }
@@ -1120,6 +1119,8 @@ export class AgentService {
         }
       } catch (e) {
         console.error("[agent] bridge error:", e);
+      } finally {
+        if (chat && event.type === "compaction_end") this.flushCompactionNotifications(chat, session);
       }
     });
 
@@ -1230,9 +1231,6 @@ export class AgentService {
       }, 500);
       return false;
     } finally {
-      chat?.initialTitle?.close();
-      if (chat) chat.initialTitle = undefined;
-      clearChatCompactionRequest(session);
       await finishChangeRun();
       unsub();
       fileRun?.release();
@@ -1242,6 +1240,7 @@ export class AgentService {
         catch (error) { console.warn("[agent] 无法结清空会话登记:", error); }
       }
       if (chat) chat.waitingForUser = false;
+      if (chat) this.flushCompactionNotifications(chat, session);
       this.setPromptRunning(sessionId, false, chat);
       this.memory.frontIdle();
       // 输出中跳过了模型重绑(避免打断回合)的会话:回合结束(空闲)补一次刷新——
@@ -1299,10 +1298,21 @@ export class AgentService {
       broadcast("agent:exit", { runId: chatId, sessionId, code: -1 });
       return false;
     });
-    const promptDone = execution.then(completed => {
+    const promptDone = execution.then(async completed => {
       if (!chat || chat.promptDone !== promptDone) return;
       chat.promptDone = undefined;
-      if (completed && owns()) this.advanceChatQueue(sessionId);
+      const compact = chat.manualCompactPending;
+      chat.manualCompactPending = false;
+      if (!completed || !owns()) return;
+      // Pi compact() aborts a live prompt. Run it after settlement, before the next queued send.
+      if (compact && !this.shuttingDown && !this.closingChats.has(chatId)) {
+        try { await this.compact(sessionId); }
+        catch (error) {
+          broadcast("agent:stream", { type: "error", sessionId, chatId, operation: "compaction",
+            message: error instanceof Error ? error.message : String(error), canRetry: true });
+        }
+      }
+      if (owns()) this.advanceChatQueue(sessionId);
     });
     if (detach) void promptDone.then(() => detach(!!controller?.signal.aborted)).catch(error => console.error("[agent] turn receipt failed", error));
     if (chat) {
@@ -2205,7 +2215,7 @@ export class AgentService {
       if (active && (active.projectPath !== resolvedPath || (active.session && active.session.sessionId !== resumeSessionId))) {
         throw new Error("目标会话不属于本次项目。");
       }
-      if (active && this.closingChats.has(active.chatId)) throw new ConversationBusyError();
+      if (active && (this.closingChats.has(active.chatId) || active.manualCompactionDone)) throw new ConversationBusyError();
       if (this.startingSessions.has(resumeSessionId)) throw new ConversationBusyError();
       if (this.mutatingSessions.has(resumeSessionId)) {
         throw new Error("会话正在处理另一项操作，请稍后重试");
@@ -2321,7 +2331,6 @@ export class AgentService {
 
       // 新会话用临时 ID（子代理工具绑定它），真实 sessionId 在 createPiSession 返回后更新
       const newSessionId = randomUUID();
-      const initialTitle = !resumeSessionId && !systemPayload ? createConversationTitleTool() : undefined;
       writeCache(resumeSessionId ?? newSessionId, { collaborationModeIds: modeIds, ...(resumeSessionId ? { collaborationModesLocked: true } : draftOutputMode ? { outputMode: draftOutputMode } : {}) });
       let lastPromptWarning: string | undefined;
       const getConversationSettings = () => {
@@ -2446,7 +2455,6 @@ export class AgentService {
           }
           return createPiSession({
             creationKind: systemPayload?.details.kind,
-            initialTitleTool: initialTitle?.tool,
             cwd: resolvedPath,
             agentDir: this.getAgentDir(),
             model: piModel ?? undefined,
@@ -2515,7 +2523,6 @@ export class AgentService {
           abortController: new AbortController(),
           projectPath: resolvedPath,
           agentType: undefined,
-          initialTitle,
           systemTitle: systemPayload && !resumeSessionId
             ? (SYSTEM_KIND_TITLES[systemPayload.details.kind as string] ?? "系统消息")
             : undefined,
@@ -2534,7 +2541,6 @@ export class AgentService {
           }
         }
 
-        initialTitle?.bind(session);
         this.activeChats.set(chatId, created);
         return created;
       });
@@ -2669,6 +2675,10 @@ export class AgentService {
       }
       if (this.startingSessions.has(sessionId) && this.pendingSends.size) {
         await cancellable(Promise.race(this.pendingSends.keys()), signal);
+        continue;
+      }
+      if (chat?.manualCompactionDone) {
+        await cancellable(chat.manualCompactionDone, signal);
         continue;
       }
       if (!this.getBusyState(sessionId).busy) return;
@@ -3075,7 +3085,6 @@ export class AgentService {
   onSessionRenamed(sessionId: string): void {
     const chat = this.findActiveChat(sessionId);
     if (chat) {
-      chat.initialTitle?.close();
       chat.systemTitle = undefined;
     }
   }
@@ -3308,11 +3317,17 @@ export class AgentService {
     if(this.shuttingDown)return;
     const chat = this.findActiveChat(sessionId);
     if (!chat?.session || this.closingChats.has(chat.chatId)) return;
+    if (chat.compactionNotifications) {
+      chat.compactionNotifications.push(() => this.injectSystemMessage(chat.sessionId, text, kind, opts));
+      return;
+    }
     // content 保留 [系统消息] 前缀(模型侧识别);结构身份走 customType/kind(JSONL/事件/前端)
     // 第二段按 kind 取标签——非委派消息不该顶着「Agent执行结果」抬头(单一来源见 SYSTEM_MESSAGE_LABELS)
     const payload = systemMessage(kind, `[系统消息]-[${SYSTEM_MESSAGE_LABELS[kind]}]\n${text}`, { startsExecution: false, ...(opts?.children && { subagents: opts.children }) });
-    if (opts?.triggerTurn) {
-      if (this.activePromptSessions.has(chat.sessionId)) {
+    const running = this.activePromptSessions.has(chat.sessionId);
+    // A stopped run has already cleared its steering queue. Keep late results as history only.
+    if (opts?.triggerTurn && !(running && chat.abortController.signal.aborted)) {
+      if (running) {
         if (chat.session.isStreaming) {
           // The existing bridge owns this run; SDK queues the message into that same run.
           void chat.session.sendCustomMessage(payload, { triggerTurn: true }).catch(e => {
@@ -3331,16 +3346,15 @@ export class AgentService {
       }
       return;
     }
-    // 一次性事件桥:sendCustomMessage 的 message_start/end 事件同步触发,
-    // 广播到前端(custom_event);无回合,广播完即退订
-    const unsub = chat.session.subscribe((event: AgentSessionEvent) => {
+    // A live prompt already owns the stream bridge. Only idle notifications need a temporary one.
+    const unsub = running ? undefined : chat.session.subscribe((event: AgentSessionEvent) => {
       try {
         bridgeSessionEvents(event, {
           onEvent: (ev) => {
             // 不开回合的通知注入（triggerTurn:false）：过滤回合边界事件——
             // SDK 对 custom 消息也 emit turn_start，前端收到会 setBusy 且无 turn_end 清除
             // （custom 注入无真实回合），导致状态栏残留「正在请求」。通知只需 custom_event 气泡
-            if (!opts?.triggerTurn && (ev.type === "turn_start" || ev.type === "turn_end")) return;
+            if (ev.type === "turn_start" || ev.type === "turn_end") return;
             ev.sessionId = sessionId;
             ev.chatId = chat.chatId;
             const sharedEvent = eventWithoutImageData(ev);
@@ -3352,9 +3366,24 @@ export class AgentService {
         console.error("[agent] system message bridge error:", e);
       }
     });
-    chat.session.sendCustomMessage(payload, opts?.triggerTurn ? { triggerTurn: true } : undefined).catch((e) => {
-      console.error("[agent] sendCustomMessage failed:", (e as Error).message);
-    }).finally(() => unsub());
+    try {
+      // Pi treats an omitted triggerTurn as steering while streaming.
+      void chat.session.sendCustomMessage(payload, { triggerTurn: false })
+        .catch(e => console.error("[agent] sendCustomMessage failed:", e));
+    } finally {
+      // Pi appends idle notifications synchronously. Release before the next queued item.
+      unsub?.();
+    }
+  }
+
+  private flushCompactionNotifications(chat: ActiveChat, session: AgentSession): void {
+    const pending = chat.compactionNotifications;
+    chat.compactionNotifications = undefined;
+    if (!pending?.length || chat.session !== session || this.findActiveChat(chat.sessionId) !== chat) return;
+    for (const deliver of pending) {
+      try { deliver(); }
+      catch (error) { console.error("[agent] queued notification failed:", error); }
+    }
   }
 
   getChatQueue(sessionId: string) {
@@ -3575,19 +3604,32 @@ export class AgentService {
       throw new Error("会话正在处理另一项操作，请稍后重试");
     }
     if (this.activePromptSessions.has(chat.sessionId)) {
-      // The SDK's idle-only compact() aborts a live prompt. Let the loop do it
-      // before its next request, even when the user is below the automatic limit.
       if (instructions || !chat.session.model) throw new Error("当前回答尚未结束，请稍后再整理");
-      requestChatCompaction(chat.session);
+      chat.manualCompactPending = true;
       return;
     }
+    const session = chat.session;
+    chat.compactionNotifications = [];
+    let finish!: () => void;
+    chat.manualCompactionDone = new Promise<void>(resolve => { finish = resolve; });
     this.mutatingSessions.add(chat.sessionId);
+    try {
+      await this.compactIdleSession(chat, session, sessionId, instructions);
+    } finally {
+      this.mutatingSessions.delete(chat.sessionId);
+      chat.manualCompactionDone = undefined;
+      finish();
+      this.flushCompactionNotifications(chat, session);
+    }
+  }
+
+  private async compactIdleSession(chat: ActiveChat, session: AgentSession, sessionId: string, instructions?: string): Promise<void> {
     // sessionId 是远程通道的订阅过滤键（remote-terminal-service 按它判会话订阅），缺了会被丢弃
     broadcast("agent:context-summarizing", { chatId: chat.chatId, sessionId, type: "compact" });
     // 手动压缩桥接：compact() 直接调 SDK（不经 promptAndBridge 的 subscribe），
     // compaction_start/end 事件无人转发 → 前端收不到 compacted、压缩后使用率不刷新
     // （ctxPct 残留旧值）。这里临时订阅，把压缩生命周期事件桥到前端并刷新 usage。
-    const unsub = chat.session.subscribe((event: AgentSessionEvent) => {
+    const unsub = session.subscribe((event: AgentSessionEvent) => {
       try {
         if (event.type === "compaction_start") {
           broadcast("agent:stream", { type: "compacting", sessionId, chatId: chat.chatId });
@@ -3622,14 +3664,14 @@ export class AgentService {
     // （上个回合异常结束/超时中断后 SDK isStreaming 未复位）waitForIdle 永不返回，compact 永久挂起：
     // 无 compaction_start/end 事件、无返回——前端只看到入口日志后一切静止（对齐 sendMessage 1091 复位逻辑）
     try {
-      if (chat.session.isStreaming && !this.activePromptSessions.has(sessionId)) {
+      if (session.isStreaming && !this.activePromptSessions.has(sessionId)) {
         console.warn(`[compact] session ${sessionId} isStreaming 残留，强制复位后再压缩`);
-        if (!await settleSessionIdle(chat.session, ABORT_SETTLEMENT_TIMEOUT_MS)) {
+        if (!await settleSessionIdle(session, ABORT_SETTLEMENT_TIMEOUT_MS)) {
           throw new Error("会话停止等待 timed out (8s)");
         }
       }
       console.log(`[compact] 调用 SDK compact（chatId=${chat.chatId}）…`);
-      await chat.session.compact(instructions);
+      await session.compact(instructions);
       console.log(`[compact] SDK compact 返回（chatId=${chat.chatId}）`);
     } catch (e) {
       const errMsg = (e as Error).message;
@@ -3645,7 +3687,6 @@ export class AgentService {
       }
     } finally {
       unsub();
-      this.mutatingSessions.delete(chat.sessionId);
       // 无论成败都清除蒙版(compaction_end 的 compacted 可能因 aborted/无 result 不广播)
       broadcast("agent:context-summarizing", { chatId: chat.chatId, sessionId, type: "done" });
     }

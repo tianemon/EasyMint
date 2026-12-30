@@ -17,46 +17,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
-  const naming = createConversationTitleTool();
-  const session = {
-    sessionId: "one", sessionName: undefined as string | undefined,
-    getActiveToolNames: () => ["read", naming.tool.name, "edit"],
-    setActiveToolsByName: vi.fn(), setSessionName: vi.fn(),
-  };
-  naming.bind(session as unknown as AgentSession);
-  naming.onUserMessage();
-  const name = (title: string) => naming.tool.execute("call", { title }, undefined, undefined, {} as never);
-  return { session, naming, name };
-}
-
-it.each([
-  ["中文".repeat(10), "中文".repeat(7) + "中"],
-  ["a".repeat(35), "a".repeat(30)],
-  ["优化流式输出…", "优化流式输出"],
-  ["Fix sidebar spacing...", "Fix sidebar spacing"],
-  ["  MiBo，头像与昵称\n排版  ", "MiBo，头像与昵称 排版"],
-  ["项目" + "a".repeat(25) + "字", "项目" + "a".repeat(25)],
-  ["👩‍💻".repeat(16), "👩‍💻".repeat(15)],
-])("bounds the model's title without an ellipsis: %s", async (input, expected) => {
-  const { name, session } = fixture();
-  await name(input);
-  expect(session.setSessionName).toHaveBeenCalledWith(expected);
-  expect(session.setActiveToolsByName).toHaveBeenCalledWith(["read", "edit"]);
-  await expect(name("重复命名")).rejects.toThrow();
-  expect(session.setSessionName).toHaveBeenCalledOnce();
-});
-
-it("leaves an unnamed session unnamed when skipped and protects manual and switched sessions", async () => {
-  for (const scenario of ["skipped", "next", "manual", "switch"]) {
-    const { session, naming, name } = fixture();
-    if (scenario === "skipped") naming.close();
-    if (scenario === "next") naming.onUserMessage();
-    if (scenario === "manual") session.sessionName = "手动改名";
-    if (scenario === "switch") session.sessionId = "two";
-    await expect(name("模型的标题")).rejects.toThrow();
-    expect(session.setSessionName).not.toHaveBeenCalled();
-  }
+it("keeps the model's title intact and respects a later manual rename", async () => {
+  const session = { sessionName: "", setSessionName(name: string) { this.sessionName = name; } };
+  const tool = createConversationTitleTool(() => session as unknown as AgentSession);
+  const name = (title: string) => tool.execute("call", { title }, undefined, undefined, {} as never);
+  expect(tool.defaultActive).toBe(true);
+  const title = "👩‍💻".repeat(16) + "…";
+  await name(title);
+  expect(session.sessionName).toBe(title);
+  await name("更新标题");
+  expect(session.sessionName).toBe("更新标题");
+  session.sessionName = "手动改名";
+  await name("迟到的标题");
+  expect(session.sessionName).toBe("手动改名");
 });
 
 it("registers a real Pi tool and writes the title through the SDK rename event", async () => {
@@ -66,19 +39,16 @@ it("registers a real Pi tool and writes the title through the SDK rename event",
   vi.stubEnv("EASYMINT_HOME", home);
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
   mkdirSync(cwd);
-  const naming = createConversationTitleTool();
-  const session = await createPiSession({ cwd, agentDir, store: new Store(home), deliveryMode: "conversation", initialTitleTool: naming.tool });
+  const session = await createPiSession({ cwd, agentDir, store: new Store(home), deliveryMode: "conversation" });
   try {
-    naming.bind(session);
-    naming.onUserMessage();
     const events: string[] = [];
     session.subscribe(event => events.push(event.type));
-    const tool = session.agent.state.tools.find(item => item.name === naming.tool.name)!;
+    const tool = session.agent.state.tools.find(item => item.name === "conversation_title")!;
     expect(tool).toBeDefined();
-    await tool.execute("first", { title: "优化项目会话标题", _intent: "概括本次对话" });
+    await tool.execute("first", { title: "优化项目会话标题" });
     expect(session.sessionName).toBe("优化项目会话标题");
     expect(events).toContain("session_info_changed");
-    expect(session.getActiveToolNames()).not.toContain(naming.tool.name);
+    expect(session.getActiveToolNames()).toContain("conversation_title");
   } finally {
     await disposePiSession(session);
     rmSync(root, { recursive: true, force: true });

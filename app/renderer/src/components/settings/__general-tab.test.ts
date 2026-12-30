@@ -12,9 +12,7 @@ vi.mock("../../stores/settings-store", () => {
     sandboxDisabled: false,
     setSandboxDisabled: (): void => { /* 测试不触发 */ },
     defaultProjectDir: "~/EasyMintProject",
-    contextThreshold: 75,
     setDefaultProjectDir: (): void => { /* 测试不触发 */ },
-    setContextThreshold: (): void => { /* 测试不触发 */ },
   };
   return { useSettingsStore: (sel?: (s: typeof state) => unknown) => (sel ? sel(state) : state) };
 });

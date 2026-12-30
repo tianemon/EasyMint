@@ -105,7 +105,7 @@ it("连接手机指引状态落盘并在重启后保持", () => {
   const second = new Store(dir); expect(second.getSettings().mobileConnectionGuideDismissed).toBe(true);
   const disk = JSON.parse(fs.readFileSync(path.join(dir, "em-settings.json"), "utf8"));
   expect(disk.mobileApp.connectionGuideDismissed).toBe(true);
-  second.saveSettings({ ...second.getSettings(), contextThreshold: 72 });
+  second.saveSettings({ ...second.getSettings(), lastProjectId: "other-project" });
   expect(new Store(dir).getSettings().mobileConnectionGuideDismissed).toBe(true);
 });
 
@@ -130,34 +130,30 @@ it.each(["nested","legacy"])("restores the built-in project directory after clea
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"em-reset-project-dir-"));dirs.push(dir);
   const store=new Store(dir);
   const file=path.join(dir,"em-settings.json");
-  if(layout==="nested")store.saveSettings({...store.getSettings(),defaultProjectDir:"/fixture/project",contextThreshold:72});
-  else fs.writeFileSync(file,JSON.stringify({defaultProjectDir:"/fixture/project",contextThreshold:72}));
+  if(layout==="nested")store.saveSettings({...store.getSettings(),defaultProjectDir:"/fixture/project",lastProjectId: "other-project"});
+  else fs.writeFileSync(file,JSON.stringify({defaultProjectDir:"/fixture/project",lastProjectId: "other-project"}));
   expect(store.getSettings().defaultProjectDir).toBe("/fixture/project");
   store.saveSettings({...store.getSettings(),defaultProjectDir:""});
   const reopened=new Store(dir).getSettings();
   expect(reopened.defaultProjectDir).toBe(resolveHome("~/EasyMintProject"));
-  expect(reopened.contextThreshold).toBe(72);
+  expect(reopened.lastProjectId).toBe("other-project");
   const disk=JSON.parse(fs.readFileSync(file,"utf8"));
   expect(disk.project?.defaultDir).toBeUndefined();
   expect(disk.defaultProjectDir).toBeUndefined();
 });
 
-it("uses the same live chat compaction threshold as settings and upgrades the old default only once", () => {
+it("ignores and retires both legacy threshold formats without changing other session settings", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "em-threshold-")); dirs.push(dir);
   const store = new Store(dir);
-  expect(store.getSettings().contextThreshold).toBe(85);
-  expect(store.getContextThreshold()).toBe(85);
   const file = path.join(dir, "em-settings.json");
-  for (const value of [65, 75]) {
-    fs.writeFileSync(file, JSON.stringify({ session: { compactThreshold: value } }));
-    expect(store.getSettings().contextThreshold).toBe(value === 75 ? 85 : value);
-    expect(store.getContextThreshold()).toBe(store.getSettings().contextThreshold);
-  }
-  store.saveSettings({ ...store.getSettings(), contextThreshold: 75 });
-  expect(new Store(dir).getSettings().contextThreshold).toBe(75);
-  expect(store.getContextThreshold()).toBe(75);
-  store.saveSettings({ ...store.getSettings(), contextThreshold: 80 });
-  expect(store.getContextThreshold()).toBe(80);
+  fs.writeFileSync(file, JSON.stringify({
+    contextThreshold: 65, session: { compactThreshold: 75, compactThresholdVersion: 2, unrelated: true },
+  }));
+  expect(store.getSettings()).not.toHaveProperty("contextThreshold");
+  store.saveSettings(store.getSettings());
+  const disk = JSON.parse(fs.readFileSync(file, "utf8"));
+  expect(disk).not.toHaveProperty("contextThreshold");
+  expect(disk.session).toEqual({ unrelated: true });
 });
 
 it("网页链接默认内置，双向持久化并拒绝无效写入", () => {

@@ -22,7 +22,7 @@ it("stores the voice key independently and keeps it outside the shared settings 
     const store = new Store(dir);
     store.saveSettings({ ...store.getSettings(), apiKeys: { TAVILY_API_KEY: "fixture-web" } });
     store.saveVoiceInputKey("fixture-voice");
-    store.saveSettings({ ...store.getSettings(), contextThreshold: 80 });
+    store.saveSettings({ ...store.getSettings(), lastProjectId: "project-test" });
     const reopened = new Store(dir);
     expect(reopened.getVoiceInputKey()).toBe("fixture-voice");
     expect(reopened.getSettings().apiKeys).toMatchObject({ TAVILY_API_KEY: "fixture-web" });

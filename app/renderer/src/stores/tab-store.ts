@@ -31,11 +31,11 @@ interface TabState {
   setDirty: (id: string, dirty: boolean) => void;
   updateTab: (id: string, patch: Partial<Omit<Tab, "id">>) => void;
   setSessionRunning: (sessionId: string, running: boolean) => void;
-  /** 是否有真实 tab(chat 已有 sessionId 或 file)——TabBar 显隐与新建会话可用性统一判断 */
+  /** 是否有真实 tab(chat 已有 sessionId 或 file)——用于判断是否需要新建会话 */
   hasRealTabs: () => boolean;
   /** 关闭空会话 tab(chat 无 sessionId);不存在则无操作——切到真实会话时统一清理 */
   closeEmptyTab: () => void;
-  /** 打开会话:关闭空 tab → 已有则激活,否则新建 tab。会话列表与 TabBar 联动入口 */
+  /** 打开会话:关闭空 tab → 已有则激活,否则新建 tab。会话列表切换入口 */
   openSession: (sessionId: string, title?: string) => void;
 }
 

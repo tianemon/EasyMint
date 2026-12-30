@@ -81,6 +81,7 @@ export function SessionHistory({
       .then((data) => {
         if (request !== loadVersion.current) return;
         setSessions(data);
+        sessionListActions.applyPreviews(data);
         initialLoadDone.current = true;
       })
       .catch((e: unknown) => {

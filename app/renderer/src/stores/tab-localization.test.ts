@@ -18,7 +18,7 @@ vi.mock("./tab-store", async (importOriginal) => {
 });
 const { useTabStore } = await import("./tab-store");
 const { sessionListActions } = await import("./session-list-actions");
-const { TabBar } = await import("../components/TabBar");
+const { WorkspaceTitle } = await import("../components/WorkspaceTitle");
 
 afterEach(async () => {
   useTabStore.setState({ tabs: [], activeTabId: null });
@@ -28,17 +28,33 @@ afterEach(async () => {
 });
 
 describe("localized tab placeholders", () => {
-  it("updates the real tab bar without translating identically named user sessions or files", async () => {
+  it("shows only the current title without translating identically named user sessions or files", async () => {
     useTabStore.getState().openTab({ id: "default", type: "chat", title: "新会话", titleKey: "ui.App.newSession", sessionId: "default-session" });
     useTabStore.getState().openSession("user-session", "新会话");
     useTabStore.getState().openTab({ id: "file", type: "file", title: "中文.ts", filePath: "/中文.ts" });
     for (const locale of ["en", "zh-CN", "en"]) {
       await uiI18n.changeLanguage(locale);
-      const html = renderToStaticMarkup(createElement(TabBar));
+      const show = (id: string) => {
+        useTabStore.getState().setActiveTab(id);
+        return renderToStaticMarkup(createElement(WorkspaceTitle));
+      };
+      const html = show("default");
       expect(html).toContain(locale === "en" ? ">New session</span>" : ">新会话</span>");
-      expect(html).toContain(">新会话</span>");
-      expect(html).toContain(">中文.ts</span>");
+      expect(html).not.toContain("中文.ts");
+      expect(show(useTabStore.getState().tabs[1]!.id)).toContain(">新会话</span>");
+      expect(show("file")).toContain(">中文.ts</span>");
+      expect(show("file")).not.toContain("新会话");
     }
+  });
+
+  it("uses the SDK preview until a real title arrives", () => {
+    useTabStore.getState().openSession("session");
+    const preview = [{ sessionId: "session", title: "首条消息" }];
+    sessionListActions.applyPreviews(preview);
+    expect(renderToStaticMarkup(createElement(WorkspaceTitle))).toContain("首条消息");
+    sessionListActions.applyTitle("session", "手动改名");
+    sessionListActions.applyPreviews(preview);
+    expect(renderToStaticMarkup(createElement(WorkspaceTitle))).toContain("手动改名");
   });
 
   it("clears placeholder ownership even when the real title equals the old display string", async () => {
@@ -46,7 +62,7 @@ describe("localized tab placeholders", () => {
     sessionListActions.applyTitle("session", "新会话");
     expect(useTabStore.getState().tabs[0]?.titleKey).toBeUndefined();
     await uiI18n.changeLanguage("en");
-    expect(renderToStaticMarkup(createElement(TabBar))).not.toContain(">New session</span>");
+    expect(renderToStaticMarkup(createElement(WorkspaceTitle))).not.toContain(">New session</span>");
     useTabStore.getState().updateTab("tab", { titleKey: "ui.App.newSession" });
     useTabStore.getState().openSession("session", "新会话");
     expect(useTabStore.getState().tabs[0]?.titleKey).toBeUndefined();

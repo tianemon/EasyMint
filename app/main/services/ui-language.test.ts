@@ -65,10 +65,10 @@ describe("persisted UI language", () => {
   it("defaults missing preferences to the system locale and preserves unrelated settings", () => {
     const store = makeStore();
     expect(getUiLanguageState(store)).toEqual({ preference: "system", locale: "en" });
-    store.saveSettings({ ...store.getSettings(), uiLanguage: "en", contextThreshold: 70 });
+    store.saveSettings({ ...store.getSettings(), uiLanguage: "en", lastProjectId: "project-test" });
     const reopened = new Store(store.getDataDir());
     expect(getUiLanguageState(reopened)).toEqual({ preference: "en", locale: "en" });
-    expect(reopened.getSettings().contextThreshold).toBe(70);
+    expect(reopened.getSettings().lastProjectId).toBe("project-test");
     const disk = JSON.parse(fs.readFileSync(path.join(store.getDataDir(), "em-settings.json"), "utf8"));
     expect(disk.appearance.language).toBe("en");
     expect(disk.uiLanguage).toBeUndefined();

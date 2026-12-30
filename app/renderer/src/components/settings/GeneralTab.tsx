@@ -26,14 +26,12 @@ function CacheManagementSection(): JSX.Element {
   );
 }
 
-/** 通用设置:默认项目路径 / 压缩阈值 / 缓存 / 环境检测 / 原生 pi 配置导入 */
+/** 通用设置:默认项目路径 / 缓存 / 环境检测 / 原生 pi 配置导入 */
 export function GeneralTab({ environmentTarget }: { environmentTarget?: string }): JSX.Element {
   const { t } = useTranslation();
   const {
     defaultProjectDir,
-    contextThreshold,
     setDefaultProjectDir,
-    setContextThreshold,
   } = useSettingsStore();
 
   const environment = <EnvPanel focusId={environmentTarget} />;
@@ -57,26 +55,6 @@ export function GeneralTab({ environmentTarget }: { environmentTarget?: string }
 
       <LinkBrowserSetting />
       <WindowCloseNoticeSetting />
-
-      {/* Context threshold */}
-      <section>
-        <h3 className="text-sm font-medium text-text-secondary mb-2">{t("settings.contextThreshold")}</h3>
-        <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3">
-          <div className="flex items-center gap-3">
-            <input
-              type="range"
-              min="60"
-              max="85"
-              step="5"
-              value={contextThreshold}
-              onChange={(e) => setContextThreshold(Number(e.target.value))}
-              className="flex-1 accent-accent"
-            />
-            <span className="text-sm text-text-primary font-medium w-10 text-right">{contextThreshold}%</span>
-          </div>
-          <p className="text-[length:var(--text-11)] text-text-secondary mt-1">{t("settings.contextThresholdHint")}</p>
-        </div>
-      </section>
 
       {/* 更新缓存 */}
       <CacheManagementSection />

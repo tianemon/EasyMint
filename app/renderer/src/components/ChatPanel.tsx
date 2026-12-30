@@ -3135,7 +3135,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
     const operationId = ++compactOperationRef.current;
     const confirmed = await confirmDialog({
       title: uiText("ui.ChatPanel.compactThisSessionSContext"),
-      message: uiText("ui.ChatPanel.compactContextHint"),
+      message: busyRef.current ? uiText("ui.ChatPanel.compactAfterReplyHint") : uiText("ui.ChatPanel.compactContextHint"),
       confirmText: uiText("common.confirm"),
     });
     if (!confirmed || sidRef.current !== sessionId || compactOperationRef.current !== operationId) return;

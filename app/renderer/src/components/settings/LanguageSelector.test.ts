@@ -7,9 +7,7 @@ const state = vi.hoisted(() => ({
   uiLanguage: "zh-CN",
   setUiLanguage: vi.fn(async () => {}),
   defaultProjectDir: "/projects",
-  contextThreshold: 75,
   setDefaultProjectDir: vi.fn(),
-  setContextThreshold: vi.fn(),
 }));
 vi.mock("../../stores/settings-store", () => ({
   useSettingsStore: (selector?: (value: typeof state) => unknown) => selector ? selector(state) : state,
@@ -48,7 +46,8 @@ describe("localized settings rendering", () => {
     const general = renderToStaticMarkup(createElement(GeneralTab));
     expect(general).toContain("Default project directory");
     expect(general).not.toContain("Interface language");
-    expect(general).toContain("Context compaction threshold");
+    expect(general).not.toContain("Context compaction threshold");
+    expect(general).not.toContain('type="range"');
     expect(general).toContain('value="/projects"');
     const about = renderToStaticMarkup(createElement(AboutTab));
     expect(about).toContain("Source repository");

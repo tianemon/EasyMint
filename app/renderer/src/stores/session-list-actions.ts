@@ -26,6 +26,15 @@ export const sessionListActions = {
   unregister(): void {
     _refresh = null;
   },
+  /** Reuse the SDK preview already loaded for history. Never replace a rename. */
+  applyPreviews(rows: ReadonlyArray<{ sessionId: string; title: string }>): void {
+    const store = useTabStore.getState();
+    for (const item of store.tabs) {
+      if (item.type !== "chat" || !item.titleKey || !item.sessionId) continue;
+      const title = rows.find(row => row.sessionId === item.sessionId)?.title;
+      if (title && title !== "(no messages)") store.updateTab(item.id, { title });
+    }
+  },
   /** 触发当前挂载的 SessionHistory 刷新 */
   refresh(): void {
     if (_refresh) _refresh();

@@ -39,7 +39,7 @@ it("keeps the local day boundary and pinned dates when formatting a large sessio
     expect(items).toHaveLength(rows.length);
     expect(constructors).toBeLessThan(rows.length);
     for (const item of items) {
-      const index = Number(item.querySelector(".truncate")?.textContent);
+      const index = Number(item.querySelector(".sb-session-title")?.textContent);
       expect(item.querySelector(".sb-item-meta")?.textContent).toBe(index % 2 ? clock : day);
     }
   } finally {
@@ -94,7 +94,7 @@ it("tracks only each session's own turn and background work until the last activ
   const root=createRoot(element);
   const {setSessionRunning}=useTabStore.getState();
   const {setAgentTasks,setShellTasks,reset}=useDelegationStore.getState();
-  const busy=()=>Array.from(element.querySelectorAll(".session-item:has([role=img]) span.truncate"),n=>n.textContent).sort();
+  const busy=()=>Array.from(element.querySelectorAll(".session-item:has([role=img]) span.sb-session-title"),n=>n.textContent).sort();
   try {
     await act(async()=>root.render(createElement(SessionHistory,{projectPath:"/test-project",activeSessionId:"one"})));
     expect(busy()).toEqual([]);
@@ -142,7 +142,7 @@ it("clears the active completion on any click before navigation and keeps unrela
     await act(async()=>document.body.click());
     expect(marked()).toEqual(["b","c"]);
     await act(async()=>setSessionCompleted("a",true));
-    const second=Array.from(host.querySelectorAll<HTMLElement>(".session-item")).find(row=>row.querySelector(".truncate")?.textContent==="b")!;
+    const second=Array.from(host.querySelectorAll<HTMLElement>(".session-item")).find(row=>row.querySelector(".sb-session-title")?.textContent==="b")!;
     await act(async()=>second.click());
     expect(marked()).toEqual(["c"]);
   } finally {

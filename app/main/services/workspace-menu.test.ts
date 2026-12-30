@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { BrowserWindow, MenuItemConstructorOptions } from "electron";
 import { expect, it, vi } from "vitest";
 import { mainUiI18n } from "./ui-language";
+import { workspaceMenus } from "../../shared/workspace-menu";
 import { installWorkspaceMenu } from "./workspace-menu";
 
 vi.mock("./ui-language", async () => ({
@@ -40,6 +41,8 @@ it("keeps the native command menu and accelerators hidden across language change
   const { win, groups, newWindow } = workspace();
   expect(groups.map(group => group.id)).toEqual(["file", "edit", "view", "help"]);
   expect(groups[0]!.submenu.items[0]).toMatchObject({ accelerator: "Ctrl+N", click: newWindow });
+  expect(workspaceMenus[0].commands.find(item => item.id === "close")).toMatchObject({ shortcut: "Alt+F4" });
+  expect(workspaceMenus[0].commands.find(item => item.id === "quit")).not.toHaveProperty("shortcut");
   expect(groups[1]!.submenu.items).toContainEqual(expect.objectContaining({ role: "paste" }));
   expect(groups[2]!.submenu.items).toContainEqual(expect.objectContaining({ role: "togglefullscreen" }));
   expect(groups[3]!.submenu.items.map(item => item.id)).toEqual(["checkUpdates", "about"]);

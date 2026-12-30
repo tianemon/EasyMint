@@ -11,9 +11,7 @@ globalThis.window = {
 vi.mock("../../stores/settings-store", () => {
   const state = {
     defaultProjectDir: "~/EasyMintProject",
-    contextThreshold: 75,
     setDefaultProjectDir: (): void => { /* 测试不触发 */ },
-    setContextThreshold: (): void => { /* 测试不触发 */ },
   };
   return { useSettingsStore: (sel?: (s: typeof state) => unknown) => (sel ? sel(state) : state) };
 });

@@ -617,7 +617,7 @@ interface ElectronAPI {
       manageSkillEnabled?: boolean;
       memory?: import("../shared/memory").MemorySettings;
       importExternalSkills?: boolean;
-      availableModels?: string[]; contextThreshold?: number;
+      availableModels?: string[];
       chatThinkingLevel?: string;
       chatPermissionMode?: "standard" | "full";
       sandboxDisabled?: boolean;

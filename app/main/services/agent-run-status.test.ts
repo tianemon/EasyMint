@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentSessionEvent } from "./pi-sdk";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, AgentSessionEvent } from "./pi-sdk";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { AgentService } from "./agent-service";
 import type { Store } from "./store";
 import { removeDesktopSessions, setDesktopSessions } from "./session-visibility";
@@ -29,11 +32,168 @@ function setup(run: (emit: (event: AgentSessionEvent) => void) => Promise<void>)
   };
   const chat = { chatId: "chat", sessionId: "session", session, abortController: new AbortController(),
     firstUserMessage: "", promptDone: undefined as Promise<void> | undefined };
-  const service = new AgentService({ getSettings: () => ({ memory: { enabled: false, background: false } }) } as Store);
+  const service = new AgentService({ getProjects: (): ReturnType<Store["getProjects"]> => [], getSettings: () => ({ memory: { enabled: false, background: false } }) } as Store);
   (service as unknown as { activeChats: Map<string, object> }).activeChats.set("chat", chat);
   return { service, chat, session, listeners };
 }
 const stream = () => sent.events.filter(event => event.channel === "agent:stream").map(event => event.data as { type: string; outcome?: string });
+
+describe("notifications during compaction", () => {
+  async function withPiSession(run: (session: AgentSession, faux: ReturnType<typeof fauxProvider>, manager: SessionManager, dir: string) => Promise<void>) {
+    const dir = mkdtempSync(join(tmpdir(), "em-notification-"));
+    try {
+      const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(dir, "auth.json"), allowModelNetwork: false });
+      const faux = fauxProvider({ provider: "notification-test", tokensPerSecond: 0,
+        models: [{ id: "test", contextWindow: 64000, maxTokens: 10000 }] });
+      runtime.registerNativeProvider(faux.provider);
+      await runtime.refresh({ allowNetwork: false });
+      const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
+      const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, noExtensions: true });
+      await resourceLoader.reload();
+      const manager = SessionManager.create(dir, dir);
+      const { session } = await createAgentSession({ cwd: dir, agentDir: dir, modelRuntime: runtime,
+        model: runtime.getModel("notification-test", "test"), resourceLoader, settingsManager, sessionManager: manager, noTools: "builtin" });
+      try { await run(session, faux, manager, dir); }
+      finally { session.dispose(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  it("starts a real Pi notification run only after the summary is committed", () =>
+    withPiSession(async (session, faux, manager, dir) => {
+      faux.setResponses(["first", "second", "summary", "shell acknowledged"].map(text => fauxAssistantMessage(text)));
+      await session.prompt("a".repeat(90000));
+      await session.prompt("b".repeat(90000));
+      const { service, chat } = setup(async () => {});
+      Object.assign(chat, { session, sessionId: session.sessionId, projectPath: dir });
+      const events: string[] = [];
+      session.subscribe(event => {
+        if (["compaction_start", "compaction_end", "agent_start", "agent_end"].includes(event.type)) events.push(event.type);
+        if (event.type === "compaction_start") {
+          service.injectSystemMessage(session.sessionId, "needs input", "human-action");
+          service.injectSystemMessage(session.sessionId, "finished", "shell", { triggerTurn: true });
+        }
+      });
+      await service.compact(session.sessionId);
+      await chat.promptDone;
+      expect(events).toEqual(["compaction_start", "compaction_end", "agent_start", "agent_end"]);
+      expect(session.getLastAssistantText()).toBe("shell acknowledged");
+      expect(manager.getBranch().filter(entry => entry.type === "custom_message" || entry.type === "compaction")
+        .map(entry => entry.type)).toEqual(["compaction", "custom_message", "custom_message"]);
+      expect(stream().filter(event => event.type === "custom_event")).toHaveLength(2);
+    }));
+
+  it.each([false, true])("records notices without continuing or leaving steering after auto compaction (stop=%s)", stop =>
+    withPiSession(async (session, faux, manager, dir) => {
+      // Two inputs fit the window. The final reply pushes usage over Pi's native threshold.
+      faux.setResponses(["first", "z".repeat(32000), "summary", "unexpected"].map(text => fauxAssistantMessage(text)));
+      await session.prompt("a".repeat(84000));
+      const { service, chat } = setup(async () => {});
+      Object.assign(chat, { session, sessionId: session.sessionId, projectPath: dir });
+      let stopped: ReturnType<AgentService["abort"]> | undefined;
+      const events: string[] = [];
+      session.subscribe(event => {
+        if (event.type === "agent_start" || event.type === "compaction_end") events.push(event.type);
+        if (event.type !== "compaction_start") return;
+        // Let the host observe compaction_start before the background result arrives.
+        queueMicrotask(() => {
+          service.injectSystemMessage(session.sessionId, "background result", "delegation", { triggerTurn: stop });
+          if (stop) stopped = service.abort(chat.chatId, { clearQueue: true });
+        });
+      });
+      service.injectSystemMessage(session.sessionId, "b".repeat(84000), "shell", { triggerTurn: true });
+      await chat.promptDone;
+      if (stop) expect(await stopped).toEqual({ rewound: false });
+      expect(events).toEqual(["agent_start", "compaction_end"]);
+      expect(session.agent.hasQueuedMessages()).toBe(false);
+      expect(manager.getBranch().filter(entry => entry.type === "custom_message" &&
+        String(entry.content).includes("background result"))).toHaveLength(1);
+    }));
+
+  it.each(["success", "failure", "cancel"])("delivers mixed notifications once in order after manual %s", async outcome => {
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const { service, session, chat, listeners } = setup(async () => {});
+    Object.assign(session, { compact: async () => {
+      session.isCompacting = true;
+      await gate;
+      session.isCompacting = false;
+      for (const listener of listeners) listener({
+        type: "compaction_end", reason: "manual", aborted: outcome === "cancel", willRetry: false,
+        result: outcome === "success" ? { summary: "summary", firstKeptEntryId: "id", tokensBefore: 10 } : undefined,
+        errorMessage: outcome === "failure" ? "failed" : undefined,
+      });
+      if (outcome !== "success") throw new Error(outcome);
+    } });
+    const delivered: string[] = [];
+    session.sendCustomMessage.mockImplementation(async (...args: unknown[]) => {
+      const payload = args[0] as { content: string; details: { kind: string; startsExecution: boolean } };
+      expect(session.isCompacting).toBe(false);
+      delivered.push(payload.details.kind);
+      for (const listener of listeners) listener({ type: "message_start", message: {
+        ...payload, role: "custom", timestamp: Date.now(), customType: "system_message", display: true,
+      } } as AgentSessionEvent);
+    });
+    const pending = service.compact("session");
+    service.injectSystemMessage("session", "needs input", "human-action");
+    service.injectSystemMessage("session", "progress", "delegation", { children: [] });
+    service.injectSystemMessage("session", "result", "shell", { triggerTurn: true });
+    expect(session.sendCustomMessage).not.toHaveBeenCalled();
+    expect(chat.promptDone).toBeUndefined();
+    finish();
+    await pending;
+    await chat.promptDone;
+    expect(delivered).toEqual(["human-action", "delegation", "shell"]);
+    expect(session.sendCustomMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      details: expect.objectContaining({ subagents: [], startsExecution: false }),
+    }), { triggerTurn: false });
+    expect(session.sendCustomMessage).toHaveBeenNthCalledWith(3, expect.anything(), { triggerTurn: true });
+    expect(stream().filter(event => event.type === "custom_event")).toHaveLength(3);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("keeps scheduled work waiting through manual setup and drops notifications for a replaced session", async () => {
+    let finish!: () => void;
+    const { service, session } = setup(async () => {});
+    Object.assign(session, { compact: () => new Promise<void>(resolve => { finish = resolve; }) });
+    const pending = service.compact("session");
+    const idle = vi.fn();
+    const waiting = service.waitForConversationIdle("session", new AbortController().signal).then(idle);
+    service.injectSystemMessage("session", "old", "flow", { triggerTurn: true });
+    await Promise.resolve();
+    expect(idle).not.toHaveBeenCalled();
+    const replacement = setup(async () => {});
+    (service as unknown as { activeChats: Map<string, object> }).activeChats.set("chat", replacement.chat);
+    finish();
+    await Promise.all([pending, waiting]);
+    expect(idle).toHaveBeenCalledOnce();
+    expect(session.sendCustomMessage).not.toHaveBeenCalled();
+    expect(replacement.session.sendCustomMessage).not.toHaveBeenCalled();
+  });
+
+  it("returns notifications to the active SDK run after auto compaction", async () => {
+    let emit!: (event: AgentSessionEvent) => void;
+    let finish!: () => void;
+    const { service, session, chat } = setup(async send => {
+      emit = send;
+      await new Promise<void>(resolve => { finish = resolve; });
+    });
+    service.injectSystemMessage("session", "initial", "shell", { triggerTurn: true });
+    session.isStreaming = true;
+    session.sendCustomMessage.mockImplementation(async () => {});
+    emit({ type: "compaction_start", reason: "threshold" });
+    service.injectSystemMessage("session", "one", "flow");
+    service.injectSystemMessage("session", "two", "delegation", { triggerTurn: true });
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(1);
+    emit({ type: "compaction_end", reason: "threshold", aborted: false, willRetry: false,
+      result: { summary: "summary", firstKeptEntryId: "id", tokensBefore: 10 } });
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(3);
+    expect(session.sendCustomMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: expect.stringContaining("one") }), { triggerTurn: false });
+    expect(session.sendCustomMessage).toHaveBeenNthCalledWith(3, expect.objectContaining({ content: expect.stringContaining("two") }), { triggerTurn: true });
+    finish();
+    await chat.promptDone;
+    expect(session.sendCustomMessage).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe("host run status ownership", () => {
   it("keeps a closed tab's running session until it finishes", async () => {
@@ -130,7 +290,7 @@ describe("host run status ownership", () => {
   it("marks ordinary notifications as part of the current execution", async () => {
     const { service, session } = setup(async () => {});
     service.injectSystemMessage("session", "progress", "delegation");
-    expect(session.sendCustomMessage).toHaveBeenCalledWith(expect.objectContaining({ details: expect.objectContaining({ startsExecution: false }) }), undefined);
+    expect(session.sendCustomMessage).toHaveBeenCalledWith(expect.objectContaining({ details: expect.objectContaining({ startsExecution: false }) }), { triggerTurn: false });
     await Promise.resolve();
   });
   it.each([false, true])("reports failed/cancelled startup accurately (abort=$0)", async aborted => {

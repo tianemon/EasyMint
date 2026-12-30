@@ -53,9 +53,6 @@ export const EM_PATH = {
   projectDefaultDir: "project.defaultDir",
   projectLastId: "project.lastId",
   projectSetupComplete: "project.setupComplete",
-  // ── session ──
-  sessionCompactThreshold: "session.compactThreshold",
-  sessionCompactThresholdVersion: "session.compactThresholdVersion",
   // ── permissions / sandbox ──
   permissionChatMode: "permissions.chatMode",
   permissionSandboxDisabled: "permissions.sandboxDisabled",
@@ -136,7 +133,6 @@ export const SETTINGS_FIELDS = [
   [EM_PATH.projectDefaultDir, "defaultProjectDir"],
   [EM_PATH.projectLastId, "lastProjectId"],
   [EM_PATH.projectSetupComplete, "setupComplete"],
-  [EM_PATH.sessionCompactThreshold, "contextThreshold"],
   [EM_PATH.permissionChatMode, "chatPermissionMode"],
   [EM_PATH.permissionSandboxDisabled, "sandboxDisabled"],
   [EM_PATH.appearanceFontUi, "uiFontScale"],

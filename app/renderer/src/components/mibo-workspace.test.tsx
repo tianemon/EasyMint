@@ -2,7 +2,7 @@
 import {act,useEffect} from "react";
 import {createRoot} from "react-dom/client";
 import {expect,it,vi} from "vitest";
-import {TabBar} from "./TabBar";
+import {WorkspaceTitle} from "./WorkspaceTitle";
 import {useTabStore} from "../stores/tab-store";
 import {MiBoWorkspaceRoot,ProjectTabSurface,useMiBoWorkspace} from "./MiBoWorkspace";
 import {onOpenMiBoSettings} from "../lib/settings-navigation";
@@ -58,29 +58,29 @@ it("removes project tabs from the visible and keyboard surfaces while MiBo prese
     return <div className="shell-v3"><aside>
       <button id="files" onClick={close}>Files</button>
       <button id="session" onClick={()=>{close();useTabStore.getState().openSession("s1","First");}}>First</button>
-    </aside><ProjectTabSurface><TabBar/><input aria-label="editor"/></ProjectTabSurface><div hidden={!active} ref={slot}/></div>;
+    </aside><ProjectTabSurface><WorkspaceTitle/><input aria-label="editor"/></ProjectTabSurface><div hidden={!active} ref={slot}/></div>;
   }
   const host=document.body.appendChild(document.createElement("div"));const root=createRoot(host);
   try{
     await act(async()=>root.render(<MiBoWorkspaceRoot><Project/></MiBoWorkspaceRoot>));
-    const strip=host.querySelector(".tabbar-v3")!, main=host.querySelector("main")!, editor=host.querySelector("input")!;
-    editor.value="unsaved";const titles=()=>Array.from(strip.querySelectorAll(".tab-text-inner"),x=>x.textContent);
-    expect(titles()).toEqual(["First","two.md"]);
+    const strip=host.querySelector(".chat-session-header")!, main=host.querySelector("main")!, editor=host.querySelector("input")!;
+    editor.value="unsaved";const titles=()=>Array.from(strip.querySelectorAll("h1"),x=>x.textContent);
+    expect(titles()).toEqual(["two.md"]);
     await act(async()=>show(true));
     expect(main.hidden).toBe(true);expect(main.hasAttribute("inert")).toBe(true);expect(strip.closest("[hidden]")).toBe(main);
     expect(host.querySelector("aside")!.closest("[hidden]")).toBeNull();expect(useTabStore.getState().activeTabId).toBe("two");
     await act(async()=>host.querySelector<HTMLButtonElement>("#files")!.click());
-    expect(main.hidden).toBe(false);expect(main.hasAttribute("inert")).toBe(false);expect(strip.querySelector(".active")?.textContent).toContain("two.md");
+    expect(main.hidden).toBe(false);expect(main.hasAttribute("inert")).toBe(false);expect(strip.querySelector("h1")?.textContent).toContain("two.md");
     expect(host.querySelector("input")).toBe(editor);expect(editor.value).toBe("unsaved");
     await act(async()=>show(true));await act(async()=>host.querySelector<HTMLButtonElement>("#session")!.click());
     expect(main.hidden).toBe(false);
     expect(main.querySelector(".chat-session-title")?.textContent).toBe("First");
-    expect(main.querySelector(".tabbar-v3, .tab-close-v3")).toBeNull();
+    expect(main.querySelector(".chat-session-header button")).toBeNull();
     expect(useTabStore.getState().tabs.map(tab=>tab.id)).toEqual(["one","two"]);
     await act(async()=>useTabStore.getState().updateTab("one",{title:"Renamed"}));
     expect(main.querySelector(".chat-session-title")?.textContent).toBe("Renamed");
     await act(async()=>useTabStore.getState().setActiveTab("two"));
-    expect(main.querySelector(".active .tab-close-v3")).not.toBeNull();
+    expect(main.querySelector(".chat-session-header button")).not.toBeNull();
     expect(editor.value).toBe("unsaved");
   }finally{await act(async()=>root.unmount());host.remove();useTabStore.setState(previous);useTabStore.persist.setOptions({storage:previousStorage});Object.assign(window,{electronAPI:before});vi.unstubAllGlobals();}
 });

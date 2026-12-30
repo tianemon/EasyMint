@@ -63,6 +63,37 @@ describe("final prompt assembly", () => {
   });
 });
 
+describe("manual compaction during a reply", () => {
+  it.each([true, false])("waits for the owning prompt and runs only on completion (%s)", async completed => {
+    const compact = vi.fn(async () => {});
+    const session = { model: {}, compact, subscribe: () => () => {} };
+    const { service } = create(session);
+    const chat = service.findActiveChat("session-health")!;
+    const host = service as unknown as {
+      activePromptSessions: Set<string>;
+      launchPrompt(session: object, sid: string, id: string, text: string, chat: object): void;
+      promptAndBridge(): Promise<boolean>;
+      advanceChatQueue(sid: string): void;
+    };
+    let finish!: (ok: boolean) => void;
+    vi.spyOn(host, "promptAndBridge").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const advance = vi.spyOn(host, "advanceChatQueue").mockImplementation(() => {});
+    host.activePromptSessions.add(chat.sessionId);
+    host.launchPrompt(session, chat.sessionId, chat.chatId, "hello", chat);
+    const done = chat.promptDone;
+    await service.compact(chat.sessionId);
+    await service.compact(chat.sessionId);
+    expect(compact).not.toHaveBeenCalled();
+    host.activePromptSessions.delete(chat.sessionId);
+    finish(completed);
+    await done;
+    expect(compact).toHaveBeenCalledTimes(completed ? 1 : 0);
+    expect(advance).toHaveBeenCalledTimes(completed ? 1 : 0);
+    if (completed) expect(compact).toHaveBeenCalledBefore(advance);
+    expect(chat.manualCompactPending).toBe(false);
+  });
+});
+
 describe("bounded stale SDK recovery", () => {
   it("steer returns a recoverable error instead of hanging or queuing into stale busy state", async () => {
     vi.useFakeTimers();
