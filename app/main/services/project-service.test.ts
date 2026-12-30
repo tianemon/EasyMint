@@ -110,6 +110,24 @@ describe("会话目录就绪性 —— 同步入口的兜底与搬迁（回归�
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
   }, SDK_IMPORT_TIMEOUT_MS);
 
+  it("keeps reused paths from a v1.11.1 rename receipt without listing the old project twice", async () => {
+    const { canCleanRenamedDirectory } = await import("./project-rename");
+    const task = {
+      oldDir: path.join(tmpDir, "old"),
+      oldSessionDir: path.join(tmpDir, "projects", "old"),
+      oldPiSessionDir: path.join(tmpDir, "agent", "sessions", "--old--"),
+      timestamp: Date.now(),
+    };
+    const current = rec("renamed");
+    fs.mkdirSync(String(current.path));
+    store.saveProjects([current] as never);
+    for (const dir of [task.oldDir, task.oldSessionDir, task.oldPiSessionDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+      expect(canCleanRenamedDirectory(task, dir)).toBe(false);
+    }
+    expect(svc.list().map(project => project.id)).toEqual(["renamed"]);
+  });
+
   it("publishes renamed project, history, skill choices and workspaces together", async () => {
     const { ensureSessionManagerClass, getPiSessionDir } = await import("./pi-session-dir");
     const { ProjectWorkspaces } = await import("./project-workspaces");

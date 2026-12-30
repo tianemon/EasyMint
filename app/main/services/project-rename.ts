@@ -60,10 +60,9 @@ export async function commitProjectRename(
   await new NativeConfigStorage(home).commit(new Map(), "project-rename", originals, files);
 }
 
-/** v1.11 receipts have no identities. A new receipt never authorizes a
- * replacement that appeared at the old location after the app quit. */
-export function canCleanRenamedDirectory(task: {identities?: Array<ProjectDirectory & {dir:string}>}, dir: string) {
-  if (task.identities === undefined) return true;
-  const expected = task.identities.find(item => item.dir === dir);
+/** A v1.11 receipt only names paths. After an interrupted restart those
+ * paths may hold unrelated files, so retire the receipt without removing data. */
+export function canCleanRenamedDirectory(task: {oldDir: string; identities?: Array<ProjectDirectory & {dir:string}>}, dir: string) {
+  const expected = task.identities?.find(item => item.dir === dir);
   return !!expected && sameProjectDirectory(expected, bindProjectDirectory(dir));
 }

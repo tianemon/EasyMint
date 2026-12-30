@@ -3,13 +3,10 @@ import { z } from "zod";
 import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS, type MiBoWebStatus, type WebAccessProvider, type WebAccessSettings } from "../../shared/web-access";
 import type { Store } from "./store";
 
-// Local hosts used to serialize every capability, including web:false,
-// whenever *any* switch changed. Keep explicit opt-outs distinct going forward.
+// v0.2.6 saved the whole map after any capability edit. An explicit
+// opt-out is indistinguishable from its saved default, so honor both.
 export function localWebEnabled(saved: Record<string, unknown>): boolean {
-  if (saved.web !== false) return true;
-  return saved.webExplicit !== true &&
-    ["project-read", "project-work", "dispatch", "memory", "schedule", "host-info"]
-      .every(id => typeof saved[id] === "boolean");
+  return saved.web !== false;
 }
 
 const provider = z.enum(WEB_ACCESS_PROVIDERS);

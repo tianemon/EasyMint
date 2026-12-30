@@ -116,11 +116,16 @@ it("isolates a local host's runtime web credentials and routing from EasyMint",a
 });
 
 
-it("distinguishes implicit local defaults from explicit web opt-outs", async () => {
-  const {defaultMiBoCapabilities} = await import("../../shared/mibo-runtime");
+it("retains saved web switches from 0.2.6 and enables local web when absent", () => {
+  const oldSettings = {
+    "project-read": true, "project-work": false, dispatch: false, web: false, memory: true, schedule: true,
+    "memory-maintenance": false, "follow-up": false, "automatic-discovery": false, "idle-compaction": false,
+    "host-info": false,
+  };
   expect(localWebEnabled({})).toBe(true);
   expect(localWebEnabled({schedule:false})).toBe(true);
-  expect(localWebEnabled({...defaultMiBoCapabilities,web:false,ledger:true})).toBe(true);
-  expect(localWebEnabled({...defaultMiBoCapabilities,web:false,webExplicit:true})).toBe(false);
+  expect(localWebEnabled(oldSettings)).toBe(false);
+  expect(localWebEnabled({...oldSettings,web:true})).toBe(true);
+  expect(localWebEnabled({...oldSettings,webExplicit:true})).toBe(false);
   expect(localWebEnabled({web:false})).toBe(false);
 });
