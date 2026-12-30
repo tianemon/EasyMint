@@ -209,13 +209,12 @@ export class SentEntrance {
     const originalOpacity = node.style.opacity;
     node.style.opacity = "0";
     let frame = 0;
-    let unsubscribe: (() => void) | undefined;
     const restore = () => {
-      unsubscribe?.(); this.inFlight.delete(restore);
+      unsubscribe(); this.inFlight.delete(restore);
       node.style.opacity = originalOpacity;
     };
     this.inFlight.add(restore);
-    unsubscribe = this.frames.add(() => {
+    const unsubscribe = this.frames.add(() => {
       if (!node.isConnected || this.reduced() || entry.expires < this.now() || !entry.allowed()) { restore(); return false; }
       if (++frame < 2) return true;
       restore();
@@ -231,7 +230,6 @@ export class SentEntrance {
       const x = entry.mode === "input" && entry.origin ? entry.origin.left - target.left - px : 0;
       const y = entry.mode === "input" ? (entry.origin?.top ?? target.top + 24) - target.top - py
         : Math.max(0, (entry.origin?.bottom ?? box.top) - box.top);
-      const style = typeof getComputedStyle === "function" ? getComputedStyle(node) : undefined;
       // Give complete incoming messages a softer landing than a local send.
       const incoming = entry.mode === "bottom";
       const easing = incoming ? "cubic-bezier(.24,.12,.24,1)" : entranceEasing;
