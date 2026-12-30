@@ -12,11 +12,11 @@
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
   <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.2-8250DF?style=for-the-badge" alt="MiBo Host 0.2.2" /></a>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.7-8250DF?style=for-the-badge" alt="MiBo Host 0.2.7" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.12.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.12.0-AC5A27?style=flat" alt="Pi SDK 1.12.0" /></a>
   <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
@@ -39,7 +39,9 @@
 | Development | Ask Mint for a prototype, try it in the built-in browser, then review and keep or undo edits by file |
 | Collaboration | Queue messages, steer active tasks, pin reports and check off acceptance criteria |
 | Devices | Ask MiBo to delegate work to authorized computers, retrieve files and report progress on your phone |
-| Notes and journals | Open the third tab on mobile or **More** in the upper-right corner of MiBo on desktop. Manage each feature independently in **Manage extensions**. Write notes, check off tasks or schedule reminders. In a journal, mark a spot and preview the layers MiBo draws before applying them. |
+| Project workspace | Add folders to one project, search past conversations and pin interactive cards to project pages |
+| MiBo tools | Open **More** on desktop or **Features** on mobile. Notes and the file library are on by default. Turn on journals or bookkeeping when needed. |
+| Custom plugins | Ask MiBo to build a reusable tool or a page. Manage it in [Plugins](resources/prompts/mibo-handbook/plugins.md). |
 | Messaging | Continue private chats on [Weixin, QQ, Feishu and more](resources/prompts/mibo-handbook/channels.md). Set separate histories and roles for [groups](resources/prompts/mibo-handbook/groups.md) (Chinese) |
 | Voice and characters | Interrupt [full-duplex calls](PRIVACY.md#28-mibo-语音通话可选) and install [custom desktop animations](docs/mibo-pet-packs.md) |
 | Images | Enable image generation in Settings → Models and choose a provider. Describe an image, attach references or refine a previous result. Mint saves the files in your project. |
@@ -49,7 +51,7 @@
 
 1. Download EasyMint from [GitHub Releases](https://github.com/tianemon/EasyMint/releases/latest).
 2. Follow the setup guide to connect a model provider using the account authorization or API key it supports.
-3. Create a project or open a folder, then describe what you want to build. For UI work, preview the prototype first if needed.
+3. Create a project with a name and folder, follow the guided setup, or open an existing folder. You can add more working directories later.
 
 | Platform | Download |
 | --- | --- |

@@ -12,11 +12,11 @@
 <p align="center">
   <a href="https://github.com/tianemon/EasyMint/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMint?label=EasyMint%20Desktop&amp;style=for-the-badge&amp;logo=github&amp;logoColor=white&amp;color=1F6FEB" alt="EasyMint desktop release" /></a>
   <a href="https://github.com/tianemon/EasyMintMobile/releases/latest"><img src="https://img.shields.io/github/v/release/tianemon/EasyMintMobile?label=Android&amp;style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;color=237A53" alt="EasyMint Android release" /></a>
-  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.2-8250DF?style=for-the-badge" alt="MiBo Host 0.2.2" /></a>
+  <a href="resources/mibo/README.md"><img src="https://img.shields.io/badge/MiBo%20Host-0.2.7-8250DF?style=for-the-badge" alt="MiBo Host 0.2.7" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/earendil-works/pi/releases/tag/v1.10.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.10.0-AC5A27?style=flat" alt="Pi SDK 1.10.0" /></a>
+  <a href="https://github.com/earendil-works/pi/releases/tag/v1.12.0"><img src="https://img.shields.io/badge/Pi%20SDK-1.12.0-AC5A27?style=flat" alt="Pi SDK 1.12.0" /></a>
   <a href="https://github.com/electron/electron/releases/tag/v43.8.10"><img src="https://img.shields.io/badge/Electron-43.8.10-214267?style=flat&amp;logo=electron&amp;logoColor=9FEAF9" alt="Electron 43.8.10" /></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.3.0-147E9A?style=flat&amp;logo=react&amp;logoColor=61DAFB" alt="React 19.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat&amp;logo=opensourceinitiative&amp;logoColor=white" alt="MIT license" /></a>
@@ -39,7 +39,9 @@
 | 项目开发 | 让 Mint 先做原型，在内置浏览器里试用，再逐个文件检查改动，保留或撤销 |
 | 任务协作 | 排队发送消息、引导运行中的任务、钉住报告、逐项确认验收清单 |
 | 跨设备工作 | 让 MiBo 向已授权的电脑派单、取回原文件，在手机上接收进度和成果 |
-| 笔记与手账 | 手机打开底部第三个「功能」页，桌面打开 MiBo 右上角「更多」。可在「管理扩展」中分别启用或关闭。在[笔记](resources/prompts/mibo-handbook/notes.md)里写文档、勾选待办和设提醒，在[手账](resources/prompts/mibo-handbook/journal.md)里圈选位置请 MiBo 画图，试贴后再采用 |
+| 项目协作 | 把多个工作目录加入同一项目，搜索历史对话，把可填写和提交的卡片固定到项目页面 |
+| MiBo 个人工具 | 电脑打开「更多」，手机打开「功能」。默认提供[笔记](resources/prompts/mibo-handbook/notes.md)和[资料库](resources/prompts/mibo-handbook/library.md)，可按需启用[手账](resources/prompts/mibo-handbook/journal.md)和[记账](resources/prompts/mibo-handbook/ledger.md) |
+| 自制插件 | 请 MiBo 把常用操作做成工具或页面，从聊天、文件或功能入口使用，在[插件管理](resources/prompts/mibo-handbook/plugins.md)里开关或恢复版本 |
 | 消息接入 | [微信、QQ、飞书等](resources/prompts/mibo-handbook/channels.md)私聊接续，[群聊](resources/prompts/mibo-handbook/groups.md)独立设置上下文和职责 |
 | 语音与角色 | [全双工语音](PRIVACY.md#28-mibo-语音通话可选)、通话中打断、桌面角色与[自定义动作](docs/mibo-pet-packs.md) |
 | 图像生成 | 在「设置 → 模型」开启图像生成，选择生图供应商。可以直接描述画面、附上参考图或继续修改上一张，结果保存在项目中 |
@@ -49,7 +51,7 @@
 
 1. 从 [GitHub Releases](https://github.com/tianemon/EasyMint/releases/latest) 下载桌面端。
 2. 在首次引导里连接模型供应商，按供应商要求使用账号授权或 API Key。
-3. 新建项目或打开已有目录，描述想做的事。需要先比设计时，先看原型，再开始实现。
+3. 选择直接新建、详细指引或打开已有目录。直接新建只需填写名称和保存位置，之后可在项目菜单添加其他工作目录。
 
 | 平台 | 安装包 |
 | --- | --- |
