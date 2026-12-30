@@ -11,6 +11,13 @@ export const WEB_ACCESS_PROVIDER_NAMES: Record<WebAccessProvider, string> = {
   doubao: "火山豆包",
 };
 
+export const WEB_KEY_URLS: Record<WebAccessProvider, string> = {
+  tavily: "https://app.tavily.com/home",
+  deepseek: "https://platform.deepseek.com/api_keys",
+  baidu: "https://console.bce.baidu.com/qianfan/ais/console/apiKey",
+  doubao: "https://console.volcengine.com/search-infinity/api-key",
+};
+
 export interface WebAccessSettings {
   provider: WebAccessProvider;
   fetchProvider: WebFetchProvider;
@@ -40,6 +47,7 @@ export interface MiBoWebStatus {
   provider: WebAccessProvider;
   fetchProvider: WebFetchProvider;
   configured: Record<WebAccessProvider, boolean>;
+  keyLengths?: Partial<Record<WebAccessProvider, number>>;
 }
 export type MiBoWebUpdate = { instanceId: string; revision: string } & (
   | { action: "saveKey"; provider: WebAccessProvider; key: string }

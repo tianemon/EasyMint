@@ -2,16 +2,16 @@ import type {ChatPortrait} from "../lib/use-mibo-chat-avatar";
 import { useEffect, useRef } from "react";
 import type { MintBotStyle } from "@shared/mintbot";
 import { petAvatar,type PetAvatar,type PetPerformance } from "@shared/mibo-pet";
-import maidPoster from "../assets/mibo/mibo-idle.png?url";
-import energyPoster from "../assets/mibo/energy-idle.png?url";
-import overtimePoster from "../assets/mibo/overtime-idle.png?url";
-import builderPoster from "../assets/mibo/builder-idle.png?url";
-import teacherPoster from "../assets/mibo/teacher-idle.png?url";
-import catgirlPoster from "../assets/mibo/catgirl-idle.png?url";
+import maidPoster from "../assets/mibo/chat/maid.png?url";
+import energyPoster from "../assets/mibo/chat/energy.png?url";
+import overtimePoster from "../assets/mibo/chat/overtime.png?url";
+import builderPoster from "../assets/mibo/chat/builder.png?url";
+import teacherPoster from "../assets/mibo/chat/teacher.png?url";
+import catgirlPoster from "../assets/mibo/chat/cat.png?url";
 
 /** A visible preview owns one GL renderer. Offscreen tabs keep their React state, not a GPU context. */
-export function MiBoPreview({style, className, size, followState = false, plan}: {
-  plan?:PetPerformance; style?: MintBotStyle; className: string; size?: number; followState?: boolean;
+export function MiBoPreview({style, className, followState = false, plan}: {
+  plan?:PetPerformance; style?: MintBotStyle; className: string; followState?: boolean;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const player = useRef<((plan:PetPerformance)=>void)|undefined>(undefined);
@@ -79,33 +79,31 @@ export function MiBoPreview({style, className, size, followState = false, plan}:
     };
   }, [avatar, followState]);
   return <span ref={ref} aria-hidden="true" className={`mintbot-preview ${className}`}
-    data-avatar={avatar} data-framing={size ? "head" : "body"} style={size ? {width:size,height:size} : undefined} />;
+    data-avatar={avatar} data-framing="body" />;
 }
 
-/** Repeated message rows and picker choices share small portraits rendered from the same GLBs. */
-export function MiBoAvatar({ size, style, active = false }: {size:number; style?: MintBotStyle; active?: boolean}) {
-  if (active) return <MiBoPreview style={style} size={size} className="mintbot-avatar" followState />;
-  const avatar = petAvatar(style);
-  return <span aria-hidden="true" className="mintbot-avatar" data-avatar={avatar}
-    style={{width:size,height:size,backgroundImage:`url("./mibo-pet/${avatar}.png")`}} />;
-}
-
-// Original illustrated sprites and framing from the pre-3D MiBo UI.
-// Import only the six still images, not the old animation atlases.
+// Keep the same 540 × 392 frame and horizontal centers as mobile MiBoChatAvatar.
+const frameWidth = 540, frameHeight = 392;
 const flatPortraits = {
-  maid: [maidPoster, 96, 67, 112], energy: [energyPoster, 107, 62, 122],
-  overtime: [overtimePoster, 98, 64, 110], builder: [builderPoster, 96, 62, 104],
-  teacher: [teacherPoster, 98, 55, 100], catgirl: [catgirlPoster, 94, 79, 96],
-} as const satisfies Record<PetAvatar, readonly [string, number, number, number]>;
+  maid: [maidPoster, 625, 341], energy: [energyPoster, 608, 284],
+  overtime: [overtimePoster, 549, 253], builder: [builderPoster, 537, 269],
+  teacher: [teacherPoster, 580, 260], catgirl: [catgirlPoster, 607, 308],
+} as const satisfies Record<PetAvatar, readonly [string, number, number]>;
+
+export function MiBoAvatar({ size, style }: {size:number; style?: MintBotStyle}) {
+  return <MiBoChatPortrait portrait={{kind:"preset",id:petAvatar(style)}} size={size}/>;
+}
 
 export function MiBoChatPortrait({portrait,size}:{portrait:ChatPortrait;size:number}) {
   if(portrait.kind==="upload")return <img className="mintbot-avatar mintbot-uploaded-portrait" src={portrait.image} width={size} height={size} style={{width:size,height:size}} alt=""/>;
   if(portrait.kind==="svg" || (portrait.kind==="appearance" && portrait.vector))return <span aria-hidden="true" className="mintbot-avatar mintbot-line-portrait" data-avatar={portrait.id}
     style={{width:size,height:size,backgroundImage:`url("./mibo-line-avatars/${portrait.id}-open.svg")`}}/>;
-  const [poster,eyeX,eyeY,crop]=flatPortraits[portrait.id];
-  const scale=size/crop;
-  return <span aria-hidden="true" className="mintbot-avatar" data-avatar={portrait.id}
-    style={{width:size,height:size,backgroundImage:`url("${poster}")`,backgroundRepeat:"no-repeat",
-      backgroundSize:`${192*scale}px ${208*scale}px`,
-      backgroundPosition:`${-(eyeX-crop/2)*scale}px ${-Math.max(0,eyeY-crop*.6)*scale}px`}}/>;
+  const [poster,width,center] = flatPortraits[portrait.id];
+  const scale = size / frameWidth;
+  const inset = (size - frameHeight * scale) / 2;
+  return <span aria-hidden="true" className="mintbot-avatar mintbot-color-portrait" data-avatar={portrait.id}
+    style={{width:size,height:size,backgroundImage:`url("${poster}")`,
+      backgroundSize:`${width * scale}px auto`,
+      backgroundPosition:`${size / 2 - center * scale}px ${inset}px`,
+      clipPath:`inset(${inset}px 0)`}}/>;
 }

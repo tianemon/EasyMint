@@ -5,6 +5,7 @@ import type { MiBoFileReceipt } from "../mibo-file-store";
 import { featureState, type FeatureId } from "../../../shared/mibo-features";
 import { paperSection, partSize } from "../../../shared/paper/model";
 import type { Job, Submission, Timing } from "../../../shared/paper/model";
+import { scheduleSummary } from "../../../shared/scheduled-tasks";
 import type { ScheduledTask } from "../../../shared/scheduled-tasks";
 import type { ScheduledTasks } from "../schedule/service";
 import type { MintBotInputs } from "../mintbot-inputs";
@@ -178,9 +179,51 @@ export class PaperService {
       this.initialized = true;
     }
     const extensions = featureState(this.options.enabled ?? (() => true));
-    const hello = { ...store.hello(), extensions };
+    const hello = { ...store.hello(), extensions, noteStationery: true, emptyTrash: true };
     if (query.action === "hello") return hello;
     if (z.object({ library: z.uuid() }).parse(raw).library !== hello.library) throw new Error("原资料库已切换。");
+    if (query.action === "schedule-list") {
+      return { enabled: !!schedules && this.options.scheduling(), generation,
+        tasks: schedules?.list(generation, "status").map(({task}) => scheduleSummary(task)) ?? [] };
+    }
+    if (query.action === "schedule-reminder" || query.action === "schedule-state") {
+      if (query.generation !== generation) throw Error("会话已经切换，请刷新。");
+      if (!schedules || !this.options.scheduling()) throw Error("请先开启 MiBo 定时任务。");
+      scope.guard();
+      if (query.action === "schedule-state") {
+        const task = schedules.setState(query.id, query.rev, query.change, generation);
+        changed();
+        return scheduleSummary(task);
+      }
+      const {op, text, timing} = query;
+      // Fixed reminders need a durable receipt even when no conversation file exists yet.
+      const { job } = store.reserve({id:op,page:"schedule",generation,data:{kind:"reminder",text,timing}},scope.device);
+      if (job.plan) {
+        const existing = schedules.read(job.plan.id,generation,0,"status");
+        if (!existing) throw Error("原计划已移除。");
+        return scheduleSummary(existing.task);
+      }
+      if (job.status === "failed") throw Error(job.error);
+      try {
+        this.options.inputs.rememberTaskRequest({id:op,taskId:op,runId:op,clientId:scope.device,text});
+        const task = schedules.createForBot({
+          kind:"reminder", title:text.split("\n")[0], instructions:text, schedule:timing,
+          reminderDelivery:"notification", notification:"all",
+        }, {kind:"mintbot",generation,requestId:op}, op);
+        this.finish({...job,status:"sent",plan:scheduleInfo(task)});
+        return scheduleSummary(task);
+      } catch(error) {
+        this.finish({...job,status:"failed",error:error instanceof Error?error.message:String(error)});
+        throw error;
+      }
+    }
+    if (query.action === "empty-trash") {
+      this.requireExtension(query.section);
+      scope.guard();
+      const count = store.emptyTrash(query.section, query.entries);
+      changed();
+      return count;
+    }
     if (query.action === "library") {
       const check=()=>{
         scope.guard();

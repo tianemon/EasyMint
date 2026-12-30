@@ -326,19 +326,19 @@ function getApiKeys(): Record<string, string> {
   return dropLegacyEncryptedApiKeys(apiKeysFromDisk(data) ?? (data.apiKeys as Record<string, string> | undefined)) || {};
 }
 
-/** Discover which env vars each MCP server needs. 只返回状态（已配置/未配置），不泄露实际值。 */
-export function getMcpRequiredKeys(): Record<string, Record<string, string>> {
+/** Discover which env vars each MCP server needs. 环境变量只返回长度，其他密钥只返回状态。 */
+export function getMcpRequiredKeys(): Record<string, Record<string, string | number>> {
   const servers = readUserMcpServers();
   const apiKeys = getApiKeys();
 
-  const result: Record<string, Record<string, string>> = {};
+  const result: Record<string, Record<string, string | number>> = {};
   for (const [name, cfg] of Object.entries(servers)) {
-    const keys: Record<string, string> = {};
+    const keys: Record<string, string | number> = {};
 
     // Keys from MCP config env vars
     if (cfg.env) {
       for (const [k, v] of Object.entries(cfg.env)) {
-        keys[k] = (v || apiKeys[k]) ? MCP_KEY_CONFIGURED : MCP_KEY_UNCONFIGURED;
+        keys[k] = v ? v.length : apiKeys[k] ? MCP_KEY_CONFIGURED : MCP_KEY_UNCONFIGURED;
       }
     }
 

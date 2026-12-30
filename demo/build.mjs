@@ -34,6 +34,7 @@ const sources = [
   "app/shared",
   "app/extensions",
   "resources/visual-design",
+  "resources/skills/ui-aesthetic/references/gallery.json",
   "app/main/services/chat-diagram-renderer.ts",
   "app/main/services/mibo-packages/examples.ts",
 ];
@@ -55,6 +56,29 @@ if (workspace || run("git", ["ls-tree", revision, "assets/visual-photos"]).lengt
 const release = JSON.parse(
   run("git", ["show", revision + ":package.json"]),
 ).version;
+function buildCharacterAssets(root, target, group) {
+  const source = path.join(root, "assets", group);
+  const folder = path.join(target, group);
+  const files = readdirSync(source).filter(file => /\.(svg|png|glb)$/.test(file));
+  if (group === "mibo-pet" && process.argv.includes("--pet-assets-only")) {
+    const expected = readdirSync(folder).filter(file => /\.(png|glb)$/.test(file));
+    if (!expected.length || expected.length !== files.length || !expected.every(file => files.includes(file)))
+      throw Error("The model list changed. Run a full demo build.");
+  }
+  mkdirSync(folder, {recursive: true});
+  for (const file of files) copyFileSync(path.join(source, file), path.join(folder, file));
+}
+// Colour-only export. Leave separately generated pages and videos alone,
+// and never mix a release-pinned renderer with worktree assets.
+if (process.argv.includes("--pet-assets-only")) {
+  if (!workspace || customOutput) throw Error("A current worktree demo is required.");
+  const baseline = JSON.parse(readFileSync(path.join(out, "sources.json"), "utf8"));
+  if (baseline.rendererRef !== version || baseline.revision !== revision)
+    throw Error("Build the matching demo before updating its character assets.");
+  buildCharacterAssets(repo, out, "mibo-pet");
+  console.log("Updated MiBo desktop models and portraits from " + version);
+  process.exit(0);
+}
 const dir = mkdtempSync(path.join(tmpdir(), "em-site-fixture-"));
 try {
   if (workspace) {
@@ -140,13 +164,7 @@ try {
   }
   const photos = path.join(dir, "assets/visual-photos");
   if (existsSync(photos)) cpSync(photos, path.join(built, "visual-photos"), { recursive: true });
-  for (const sub of ["mibo-pet", "mibo-line-avatars"]) {
-    const source = path.join(dir, "assets", sub);
-    mkdirSync(path.join(built, sub), { recursive: true });
-    for (const file of readdirSync(source))
-      if (/\.(svg|png|glb)$/.test(file))
-        copyFileSync(path.join(source, file), path.join(built, sub, file));
-  }
+  for (const sub of ["mibo-pet", "mibo-line-avatars"]) buildCharacterAssets(dir, built, sub);
   cpSync(
     path.join(import.meta.dirname, "mobile/frames"),
     path.join(built, "phone"),
@@ -163,6 +181,7 @@ try {
     ["mibo", "MiBo · 设备授权", "devices"],
     ["mibo", "MiBo · 后台任务回报", "task"],
     ["mibo", "MiBo · 主机服务恢复", "host-recovery"],
+    ["window", "MiBo · 远程访问", "mibo-network"],
     ["window", "MiBo · 插件管理", "mibo-plugins"],
     ["window", "设置 · 聊天", "chat-settings"],
     ["window", "设置 · 模型与生图", "image-models"],

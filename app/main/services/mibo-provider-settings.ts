@@ -22,7 +22,7 @@ const copiedProvider = z.object({
 function redactKeys(data: ApiProvidersData): ApiProvidersData & { configs: Record<string, ProviderConfig & { keyConfigured: boolean }> } {
   return {
     ...data,
-    configs: Object.fromEntries(Object.entries(data.configs).map(([id, config]) => [id, { ...config, apiKey: "", keyConfigured: Boolean(config.apiKey) }])),
+    configs: Object.fromEntries(Object.entries(data.configs).map(([id, config]) => [id, { ...config, apiKey: "", keyConfigured: Boolean(config.apiKey), keyLength: config.apiKey?.length ?? 0 }])),
   };
 }
 
@@ -47,7 +47,7 @@ export function miBoProviderSettings(store: Store, profile: ReturnType<typeof mi
       await config.getRuntime();
       const before = config.view().apiProviders;
       const configs = Object.fromEntries(Object.entries(input.configs).map(([id, inputRow]) => {
-        const { keyConfigured: _displayOnly, ...row } = inputRow as ProviderConfig & { keyConfigured?: boolean };
+        const { keyConfigured: _displayOnly, keyLength: _length, ...row } = inputRow as ProviderConfig & { keyConfigured?: boolean; keyLength?: number };
         return [id, { ...row, apiKey: row.apiKey || before.configs[id]?.apiKey || "" }];
       }));
       await config.saveProviders({ ...input, configs });

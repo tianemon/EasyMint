@@ -31,10 +31,13 @@ export function ComposerPopover({ anchor, panel, adjacentPanel, align = "start",
       popup.style.maxWidth = reserveEnd ? `${Math.max(0, window.innerWidth - 2 * inset - reserveEnd)}px` : "";
       const width = popup.offsetWidth;
       const left = align === "end" ? rect.right - width : align === "center" ? rect.left + (rect.width - width) / 2 : rect.left;
+      // A centered picker can put its adjacent panel on either side.
+      const reserveLeft = align === "center" && left + width + reserveEnd > window.innerWidth - inset
+        && left >= inset + reserveEnd;
       const above = rect.top - gap - inset;
       const below = window.innerHeight - rect.bottom - gap - inset;
       const up = side === "auto" && (popup.scrollHeight <= above || above >= below);
-      popup.style.left = `${Math.max(inset, Math.min(left, window.innerWidth - width - inset - reserveEnd))}px`;
+      popup.style.left = `${Math.max(inset, Math.min(left, window.innerWidth - width - inset - (reserveLeft ? 0 : reserveEnd)))}px`;
       popup.style.top = up ? "auto" : `${rect.bottom + gap}px`;
       popup.style.bottom = up ? `${window.innerHeight - rect.top + gap}px` : "auto";
       popup.style.maxHeight = `${Math.max(0, up ? above : below)}px`;

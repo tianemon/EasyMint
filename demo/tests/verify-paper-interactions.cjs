@@ -67,7 +67,7 @@ async function check(browser, theme, reduce) {
   };
 
   await open("notes");
-  await page.locator(".mintbot-paper-navigation button").click();
+  await button("返回",root.locator(".pp-editor")).click();
   await root.locator(".pp-editor").waitFor({ state: "hidden" });
   await settled();
   const card = root.locator(".pp-list-row").nth(1);
@@ -127,6 +127,14 @@ async function check(browser, theme, reduce) {
   await root.locator("dialog").waitFor({ state: "hidden" });
 
   await open("ledger");
+  await button("选择").click();
+  const entries = root.locator(".lg-entry .lg-row");
+  await entries.nth(1).click();
+  await entries.first().click();
+  await root.getByText("已选 2 笔账单").waitFor();
+  await entries.first().click();
+  await root.getByText("已选 1 笔账单").waitFor();
+  await button("取消").click();
   await states(button("记一笔"));
   await states(root.locator(".lg-entry .lg-row").first());
   await states(button("展开月报"));
@@ -199,6 +207,28 @@ async function check(browser, theme, reduce) {
   await root.locator(".pp-stage").waitFor();
   await settled();
   await checkFlights();
+  await button("翻阅").click();
+  await button("新建手账").click();
+  await root.getByLabel("手账名称").fill("海边");
+  await page.locator(".journal-first-page").getByText("图文随笔").waitFor();
+  assert.equal(await button("海边").getAttribute("aria-pressed"), "true");
+  await button("空白").click();
+  assert.equal(await button("空白").getAttribute("aria-pressed"), "true");
+  await root.locator(".journal-options summary").click();
+  await button("方形").click();
+  await button("素纸").click();
+  await button("创建").click();
+  const canvas = root.locator(".pp-stage svg.pp-art");
+  await canvas.waitFor();
+  assert.equal(await canvas.getAttribute("viewBox"), "0 0 1200 1200");
+  await button("查看册页").click();
+  await button("新建一页").click();
+  await root.locator(".journal-options summary").click();
+  for (const label of ["方形", "素纸"]) assert.equal(await button(label).getAttribute("aria-pressed"), "true");
+  await button("创建").click();
+  await root.getByText("02 / 02").waitFor();
+  await button("翻阅").click();
+  await button("海边").locator(".pp-cover-label").waitFor();
   assert.deepEqual(errors, []);
   await page.close();
   console.log("PASS paper focus, press, picker, transition, rebound and list restoration", theme, { reduce });

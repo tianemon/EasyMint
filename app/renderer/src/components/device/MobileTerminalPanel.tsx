@@ -37,7 +37,7 @@ export function MobileTerminalPanel({ open, onClose }: MobileTerminalPanelProps)
     <div className="no-drag fixed inset-0 z-dialog flex items-start justify-end bg-black/40" onMouseDown={onClose}>
       <div
         ref={ref}
-        className="em-glass w-[340px] h-full flex flex-col rounded-l-[var(--radius-lg)] shadow-2xl animate-[drawer-in_200ms_ease-out] overflow-hidden"
+        className="em-device-drawer em-glass w-[340px] h-full flex flex-col rounded-l-[var(--radius-lg)] shadow-2xl animate-[drawer-in_200ms_ease-out] overflow-hidden"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Header */}

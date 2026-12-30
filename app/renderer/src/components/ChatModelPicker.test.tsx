@@ -26,6 +26,7 @@ it("previews only supported thinking levels and applies a model and level togeth
     expect(trigger.querySelector(".composer-model-name")?.textContent).toBe("DeepSeek V4.1 Flash");
     await act(async () => trigger.click());
     const models = document.querySelectorAll<HTMLButtonElement>(".composer-model-models button");
+    for (const row of models) expect(row.querySelector("svg.lucide-chevron-right[aria-hidden=true]")).toBeTruthy();
     const grades = () => [...document.querySelectorAll<HTMLButtonElement>(".composer-model-levels button")];
     expect(document.querySelector(".composer-model-levels")).toBeNull();
     await act(async () => models[0]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));

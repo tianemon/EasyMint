@@ -84,7 +84,7 @@
 .ep-node input {
   padding: 8px 12px;
   border-radius: var(--radius-lg, 10px);
-  background: var(--color-surface-hover);
+  background: var(--field-idle);
 }
 .ep input:not([hidden]) {
   min-width: 0;
@@ -103,7 +103,7 @@
   outline: none;
   border: none;
   box-shadow: none;
-  background: color-mix(in srgb, var(--color-accent) 11%, var(--color-surface-alt));
+  background: var(--surface-focus);
 }
 .ep-filter input:focus {
   background: transparent;
@@ -207,7 +207,7 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: color-mix(in srgb, var(--color-accent) 13%, transparent);
+  background: var(--surface-selected);
   border-radius: inherit;
 }
 .ep-tick {
@@ -248,10 +248,10 @@
   width: min(820px, 84vw);
   max-height: 84vh;
   overflow: auto;
-  background: var(--color-surface);
+  background: var(--surface-panel);
   border-radius: var(--radius-xl, 18px);
   padding: 16px;
-  box-shadow: 0 20px 80px #0002;
+  box-shadow: var(--surface-menu-shadow);
 }
 .ep-panel header {
   padding: 0 0 12px 8px;
@@ -262,7 +262,7 @@
   height: 68vh;
   border: none;
   border-radius: 12px;
-  background: var(--color-surface-alt);
+  background: var(--surface-inset);
 }
 .ep-small {
   width: min(380px, 90vw);

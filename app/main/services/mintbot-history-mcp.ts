@@ -26,6 +26,12 @@ type HistoryResult = (Awaited<ReturnType<typeof readProjectSession>> & { workspa
 export interface MintBotProjectReader {
   read(args: Parameters<typeof readProjectSession>[1], signal?: AbortSignal, requestedAt?: Date, transcript?: boolean): Promise<HistoryResult>;
 }
+export function projectSessionStatus(state: import("../../shared/agent-status").AgentBusyState) {
+  if (state.waiting || state.pendingAsks?.length) return "waiting";
+  if (state.compacting) return "compacting";
+  return state.running ? "running" : "idle";
+}
+
 export function localMintBotProjectReader(projects: ReadProjects, dataDir = emHome()): MintBotProjectReader {
   return { async read(args, signal, requestedAt, transcript) {
     let bound: { projectId: string; directory: ProjectDirectory } | undefined;
@@ -84,7 +90,7 @@ export function createMintBotHistoryTools(
   requestedAt?: Date,
   live?: {
     source(): {projectId: string; sessionId?: string} | undefined;
-    status(id: string, projectId: string): "running" | "idle" | undefined;
+    status(id: string, projectId: string): ReturnType<typeof projectSessionStatus> | undefined;
     conversation?(raw:Record<string, unknown>, signal?:AbortSignal):Promise<{content:{type:"text";text:string}[];details:unknown}>;
     recent(sessionId?: string): Promise<unknown>;
     directory?(signal?: AbortSignal): Promise<MintBotSessionGroup[]>;
@@ -95,7 +101,7 @@ export function createMintBotHistoryTools(
     defineTool({
       name: historyTool.name,
       label: "EasyMint 项目与会话记录",
-      description: "只读查询已授权项目及会话，含已关闭窗口的历史。list_projects 列登记项目，list_sessions 列项目会话，search_turns 按关键词或日期查预览，默认 10 条。read_turns 读取有效分支的可见正文。权限不足或设备离线时结果可能不全。" + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") + (live?.conversation ? " read_conversation 读取 MiBo 主对话（kind=main, turnRef）、任务执行（kind=worker, taskId, runId）或计划运行（kind=schedule, taskId, runId）。读取不唤醒会话。" : "") +
+      description: "只读查询已授权项目及会话，含已关闭窗口的历史。list_projects 列登记项目，list_sessions 列项目会话及状态（idle 空闲、running 运行中、waiting 等待用户、compacting 压缩中、unknown 未知），search_turns 按关键词或日期查预览，默认 10 条。read_turns 读取有效分支的可见正文。权限不足或设备离线时结果可能不全。" + (live ? " 省略项目可使用来源项目。read_recent 读取来源项目的最近消息和实时状态。" : "") + (live?.conversation ? " read_conversation 读取 MiBo 主对话（kind=main, turnRef）、任务执行（kind=worker, taskId, runId）或计划运行（kind=schedule, taskId, runId）。读取不唤醒会话。" : "") +
         (live?.directory ? " list_directory 查看各工作空间的会话类型、状态和跟进任务。project 可填工作空间 ID 或名称，省略则查全部。query 筛选标题，支持 limit 和 offset。" : ""),
       parameters: live ? { ...historyTool.inputSchema, properties: { ...historyTool.inputSchema.properties,
         ...(live.conversation ? {kind:{type:"string",enum:["main","worker","schedule"]},taskId:{type:"string"},runId:{type:"string"}} : {}),
@@ -120,7 +126,8 @@ export function createMintBotHistoryTools(
           const needle = query?.toLowerCase();
           const rows = selected.flatMap(({id,name,projectId,sessions}) => sessions
             .filter(session => !needle || session.title.toLowerCase().includes(needle))
-            .map(({id:sessionId,...session}) => ({workspace:{id,name},projectId,sessionId,...session})));
+            .map(({id:sessionId,...session}) => ({workspace:{id,name},projectId,sessionId,...session,
+              ...(projectId && session.kind==="development" ? {status:live.status(sessionId,projectId) ?? "unknown"} : {})})));
           return {content:[{type:"text" as const,text:JSON.stringify({
             sessions:rows.slice(offset,offset+limit),total:rows.length,nextOffset:offset+limit<rows.length ? offset+limit : null,
           })}],details:{}};
@@ -158,7 +165,7 @@ export function createMintBotHistoryTools(
           const page=transcriptPage ?? (result.content[0] ? JSON.parse(result.content[0].text) : undefined);
           if (live && args.action === "list_sessions" && typeof page?.projectId === "string" && Array.isArray(page.sessions) && result.content[0]) {
             if (source && source.projectId === page.projectId && live.source()?.projectId === source.projectId) page.selectedSessionId = source.sessionId;
-            for (const session of page.sessions) session.status = live.status(session.sessionId,page.projectId);
+            for (const session of page.sessions) session.status ??= live.status(session.sessionId,page.projectId) ?? "unknown";
             result.content[0].text = JSON.stringify(page);
           }
           signal?.throwIfAborted();

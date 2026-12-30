@@ -53,7 +53,9 @@ public final class TypeTake extends Instrumentation {
             String line = new String(Base64.decode(spec.getString("copy"), Base64.DEFAULT),
                     StandardCharsets.UTF_8);
             AccessibilityNodeInfo input = find(ui);
-            if (!"给 MiBo 发送消息…".contentEquals(String.valueOf(input.getHintText())))
+            // Archived demos still use the single ellipsis.
+            String hint = String.valueOf(input.getHintText());
+            if (!"给 MiBo 发送消息...".equals(hint) && !"给 MiBo 发送消息…".equals(hint))
                 throw new IllegalStateException("Expected the MiBo message field.");
             if (input.getText() != null && input.getText().length() > 0 && !input.isShowingHintText())
                 throw new IllegalStateException("Leave existing drafts intact. Start with an empty fixture.");

@@ -81,12 +81,12 @@ it("offers original 2D, SVG presets and a raster upload under the independent av
   const dialog=document.querySelector('[role="dialog"]')!;
   const presets = [...dialog.querySelectorAll<HTMLElement>(".mintbot-appearance-grid .mintbot-avatar:not(.mintbot-line-portrait)")];
   expect(presets).toHaveLength(6);
-  expect(presets.every(preset=>preset.style.backgroundImage.includes(`/${preset.dataset.avatar==="maid"?"mibo":preset.dataset.avatar}-idle.png`))).toBe(true);
+  expect(presets.every(preset=>preset.style.backgroundImage.includes(`/chat/${preset.dataset.avatar==="catgirl"?"cat":preset.dataset.avatar}.png`))).toBe(true);
   expect(dialog.querySelectorAll(".mintbot-appearance-grid .mintbot-line-portrait")).toHaveLength(6);
   expect(dialog.querySelector('input[type=file]')?.getAttribute("accept")).toBe("image/png,image/jpeg,image/webp");
   const cat=dialog.querySelector(".mintbot-appearance-grid button:has([data-avatar='catgirl'])") as HTMLButtonElement;
   await act(async()=>cat.click());
-  expect(avatar.style.backgroundImage).toContain("/catgirl-idle.png");
+  expect(avatar.style.backgroundImage).toContain("/chat/cat.png");
   expect(save).not.toHaveBeenCalled();
 });
 
@@ -95,9 +95,10 @@ async function openMemory() {
     readMemory: async () => ({ file: "/synthetic/BOT_MEMORY.md", content: "Synthetic memory", hash: "a".repeat(64) }),
     onMemoryChanged: () => () => {},
   });
-  const button = [...host.querySelectorAll("button")].find(node => node.textContent === uiText("assets.open"))!;
-  await act(async () => button.click());
-  return document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const summary = [...host.querySelectorAll("summary")].find(node => node.textContent === uiText("memory.botDocument"))!;
+  const details = summary.parentElement as HTMLDetailsElement;
+  await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+  return details;
 }
 
 const threshold = () => document.querySelector<HTMLInputElement>("#mintbot-compaction-threshold")!;
@@ -128,6 +129,9 @@ it("saves only an in-range integer on explicit submit, without modifying the MiB
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Unsaved draft");
     editor.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await act(async () => { dialog.open = false; dialog.dispatchEvent(new Event("toggle")); });
+  await act(async () => { dialog.open = true; dialog.dispatchEvent(new Event("toggle")); });
+  expect(dialog.querySelector("textarea")?.value).toBe("Unsaved draft");
   for (const invalid of ["", "299999", "500001", "350000.1"]) {
     await editThreshold(invalid);
     expect(submit().disabled).toBe(true);
@@ -176,7 +180,7 @@ it("requires independent role authorization rather than host management in both 
   const roleSettings=vi.fn();
   const api=window.electronAPI.mintBot;
   Object.assign(api,{profile:async()=>profile,roleSettings});
-  const roleButton=()=>[...host.querySelectorAll<HTMLButtonElement>("button")]
+  const roleButton=()=>[...host.querySelectorAll("summary")]
     .find(button=>button.textContent===uiText("mintbot.personalityAndRules"));
   await act(async()=>root.render(<MintBotSettings profile={profile} reachable canManage={false} canEditRole/>));
   expect(roleButton()).toBeDefined();
@@ -202,7 +206,7 @@ it("puts the MiBo version after all host and connection controls", async () => {
   await act(async () => root.render(<MiBoSettingsPageContent section="host" chooseStyle={false} />));
   const content = host.querySelector(".em-settings-mibo-content")!;
   expect(content.children.length).toBeGreaterThan(1);
-  expect(content.lastElementChild?.querySelector("label")?.textContent).toBe(uiText("mibo.update.heading"));
+  expect(content.lastElementChild?.querySelector(".mh-card > .mh-row > label")?.textContent).toBe(uiText("mibo.update.heading"));
   expect(content.lastElementChild?.textContent).toContain("0.2.2");
 });
 

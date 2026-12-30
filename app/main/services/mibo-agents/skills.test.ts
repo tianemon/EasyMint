@@ -52,7 +52,11 @@ it("keeps references lazy and separate, enforces live activation and contains sk
     }
     expect((await call("list_skills", { query: "手账 不存在的领域" })).items).toEqual([]);
     const plugins = "builtin/plugin-development";
-    expect((await call("read_skill", { skillId: plugins })).text).toContain("plugin_project");
+    const guide = await call("read_skill", { skillId: plugins });
+    expect(guide.text).toContain("plugin_project");
+    expect(guide.text).toContain("mibo.features");
+    const background = await call("read_skill", { skillId: plugins, file: "references/text-count.json" });
+    expect(JSON.parse(background.text).manifest.placements ?? []).toEqual([]);
     expect((await call("read_skill", { skillId: plugins, file: "references/contract.md" })).text).toContain(
       "baseDigest",
     );

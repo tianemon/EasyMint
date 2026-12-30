@@ -1,7 +1,6 @@
 .pp-root[data-mobile="false"][data-section="journal"] {
   & .journal-studio > small,
   & .journal-idea small,
-  & .pp-stack > small:has(+ .journal-layout-options),
   & .pp-materials + strong:has(+ small),
   & .pp-materials + strong + small,
   & .pp-shelf .pp-stack > .pp-btn + small:has(+ .pp-btn),

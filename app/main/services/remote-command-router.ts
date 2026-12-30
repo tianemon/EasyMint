@@ -91,9 +91,10 @@ export class RemoteCommandRouter {
     /** MiBo 控制器在路由之后才装配，所以给惰性访问器而不是实例。 */
     private readonly miBo?: () => SetupController | undefined,
     private readonly queryAccountUsage?: (providerId: string) => Promise<AccountUsageResult>,
+    private readonly listSchedules?: () => import("../../shared/paper/model").ScheduleSummary[],
   ) {}
 
-  async handle(deviceId: string, command: RemoteCommandEnvelope): Promise<unknown> {
+  async handle(deviceId: string, command: RemoteCommandEnvelope, signal?: AbortSignal): Promise<unknown> {
     const name = command.payload.command;
     if (name === "diagnostic.sample") {
       const cpu = () => os.cpus().reduce((sum, item) => ({ idle: sum.idle + item.times.idle,
@@ -112,6 +113,10 @@ export class RemoteCommandRouter {
       return { ok: true };
     }
     if (name === "project.listOpen") return this.coordinator.listOpenProjects();
+    if (name === "schedule.list") {
+      if (!this.listSchedules) throw Error("此端不支持查看定时任务");
+      return this.listSchedules();
+    }
     if (name === "project.list") return this.coordinator.listProjects();
     if (name === "project.open") {
       const projectId = requireProjectId(command);
@@ -120,6 +125,22 @@ export class RemoteCommandRouter {
       return { ok: true, projectId };
     }
     if (name === "session.list") return this.coordinator.listProjectSessions(requireProjectId(command));
+    if (name === "session.card") {
+      const projectId = requireProjectId(command), sessionId = requireSessionId(command);
+      const { project } = await this.coordinator.requireSession(projectId, sessionId);
+      const { remoteCard } = await import("./project-plugins/remote-card");
+      return remoteCard(this.store, project.path, sessionId, command.payload.data, () => {
+        signal?.throwIfAborted();
+        if (this.coordinator.getOpenProject(projectId).path !== project.path) throw Error("项目已切换");
+      }, async (text, verify) => {
+        const running = this.agentService.isSessionRunning(sessionId);
+        const input: RemoteCommandEnvelope = {
+          ...command, payload: { command: running ? "session.steer" : "session.send", data: { text } },
+        };
+        if (running) await this.steer(input, deviceId, verify);
+        else await this.send(input, deviceId, verify);
+      }, signal);
+    }
     if (name === "session.generatedImages") {
       const projectId=requireProjectId(command),sessionId=requireSessionId(command);
       const {callId}=z.object({callId:z.string().min(1).max(512)}).strict().parse(command.payload.data);
@@ -179,7 +200,7 @@ export class RemoteCommandRouter {
     return miBo.requestMobilePairing(deviceId, deviceName);
   }
 
-  private async send(command: RemoteCommandEnvelope, deviceId: string): Promise<unknown> {
+  private async send(command: RemoteCommandEnvelope, deviceId: string, verifyCard?: () => void): Promise<unknown> {
     const projectId = requireProjectId(command);
     const data = dataObject(command);
     const text = textSchema.parse(data.text);
@@ -188,7 +209,11 @@ export class RemoteCommandRouter {
     const attached = saveRemoteAttachments(data.attachments);
     if (!text && attached.markers.length === 0) throw Object.assign(new Error("消息或附件不能为空"), { code: "INVALID_COMMAND" });
     const agentText = [...attached.markers, ...(text ? [text] : [])].join("\n");
-    const permission = permissionSchema.optional().parse(data.permissionMode) ?? "standard";
+    verifyCard?.();
+    // A card submits values only. It cannot select or restore a permission mode.
+    const permission = verifyCard && command.sessionId
+      ? normalizePermissionMode(readCache(command.sessionId)?.permissionMode)
+      : permissionSchema.optional().parse(data.permissionMode) ?? "standard";
     const result = await this.agentService.sendMessage(
       project.path,
       agentText,
@@ -211,7 +236,7 @@ export class RemoteCommandRouter {
       chatId: result.chatId,
       text,
       timestamp: Date.now(),
-      details: { source: "mobile", sourceDeviceId: deviceId, messageId: randomUUID(), attachments: attached.details },
+      details: { source: "mobile", sourceDeviceId: deviceId, ...(verifyCard && { cardSubmission: true }), messageId: randomUUID(), attachments: attached.details },
       ...(inputImages.length ? { imageCount: inputImages.length } : {}),
     };
     if (inputImages.length) broadcast("agent:stream", userEvent, { ...userEvent, images: inputImages });
@@ -219,7 +244,7 @@ export class RemoteCommandRouter {
     return result;
   }
 
-  private async steer(command: RemoteCommandEnvelope, deviceId: string): Promise<{ ok: true }> {
+  private async steer(command: RemoteCommandEnvelope, deviceId: string, verifyCard?: () => void): Promise<{ ok: true }> {
     const projectId = requireProjectId(command);
     const sessionId = requireSessionId(command);
     await this.coordinator.requireSession(projectId, sessionId);
@@ -228,6 +253,7 @@ export class RemoteCommandRouter {
     const attached = saveRemoteAttachments(data.attachments);
     if (!text && attached.markers.length === 0) throw Object.assign(new Error("消息或附件不能为空"), { code: "INVALID_COMMAND" });
     const agentText = [...attached.markers, ...(text ? [text] : [])].join("\n");
+    verifyCard?.();
     await this.agentService.steer(sessionId, agentText, attached.images.length ? attached.images : undefined);
     const inputImages = inlineImages(attached.images);
     const userEvent = {
@@ -235,7 +261,7 @@ export class RemoteCommandRouter {
       sessionId,
       text,
       timestamp: Date.now(),
-      details: { source: "mobile", sourceDeviceId: deviceId, messageId: randomUUID(), attachments: attached.details },
+      details: { source: "mobile", sourceDeviceId: deviceId, ...(verifyCard && { cardSubmission: true }), messageId: randomUUID(), attachments: attached.details },
       ...(inputImages.length ? { imageCount: inputImages.length } : {}),
     };
     if (inputImages.length) broadcast("agent:stream", userEvent, { ...userEvent, images: inputImages });
@@ -452,7 +478,7 @@ export class RemoteCommandRouter {
     return {
       // 手机端与桌面聊天输入栏一致：模型选择只暴露当前生效供应商的配置，
       // 不让远程端切到未选中的供应商或看到无关模型。
-      features: { sessionView: true, projectBrowse: true, promptOptimization: true,
+      features: { projectCards: true, sessionView: true, projectBrowse: true, promptOptimization: true,
         ...(this.queryAccountUsage && config && accountUsageLabels(config) ? { accountUsage: true } : {}),
       },
       currentProvider: currentProvider ?? null,

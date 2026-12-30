@@ -1,3 +1,4 @@
+import { miBoClientTls } from "./mibo-client-tls";
 import {statSync} from "node:fs";
 import {open} from "node:fs/promises";
 import {request as httpRequest} from "node:http";
@@ -37,7 +38,7 @@ export async function uploadDesktopMiBoBundle(connection:MiBoConnection,bundle:D
     ctl.throwIfAborted();
     return await new Promise((resolve,reject)=>{
       const request=(address.protocol==="https:"?httpsRequest:httpRequest)(address,{
-        method:"PUT",ca:connection.certificate,signal:ctl,
+        method:"PUT",...miBoClientTls(connection.certificate),signal:ctl,
         headers:{ authorization:"Bearer "+connection.credential,"x-easymint-platform":process.platform,
           "x-easymint-update-device":connection.deviceCredential,[miBoBundleInstanceHeader]:connection.instanceId,
           [miBoBundleOfferHeader]:header,"content-type":"application/octet-stream","content-length":String(manifest.size) },

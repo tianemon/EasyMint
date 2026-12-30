@@ -1,5 +1,5 @@
-import { SecretInput } from "./SecretInput";
-import { useEffect, useRef, useState } from "react";
+import { KeyStorageHelp, keyLengthOf, SecretInput } from "./SecretInput";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ImageModelPicker } from "./ImageModelPicker";
 import type { ApiProvidersData } from "@shared/platform-presets";
@@ -39,12 +39,14 @@ function validate(endpoint: CustomImageEndpoint): string {
 
 /** 形制与 ProviderFormDialog 一致：遮罩 + 面板面，头尾不用色块分区，Esc 用捕获阶段让位上层弹窗。 */
 export function CustomImageEndpointDialog({
+  host = false,
   initial,
   onSave,
   onClose,
   providers,
   relay = [],
 }: {
+  host?: boolean;
   providers?: ApiProvidersData;
   relay?: string[];
   initial?: CustomImageEndpoint | null;
@@ -52,6 +54,7 @@ export function CustomImageEndpointDialog({
   onClose: () => void;
 }): JSX.Element {
   useUiLocale();
+  const keyId = useId();
   const preset = (kind: CustomImageEndpoint["protocol"]) => {
     if (kind === "template") return { baseUrl: "", model: "", keySource: undefined };
     const spec = IMAGE_PRESETS[kind];
@@ -251,19 +254,21 @@ export function CustomImageEndpointDialog({
               },
             ),
           )}
-          {field(
-            <span className="flex items-center justify-between">
-              {uiText("pi.endpointApiKey")}
+          <div className="flex flex-col gap-2 text-xs text-text-secondary">
+            <div className="flex flex-wrap items-center gap-1">
+              <label htmlFor={keyId}>{uiText("pi.endpointApiKey")}</label>
+              <KeyStorageHelp host={host} name={uiText("pi.endpointApiKey")} />
               {keyUrl && (
                 <a href={keyUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">
                   {uiText("pi.getImageKey")}
                 </a>
               )}
-            </span>,
-            <SecretInput
+            </div>
+            <SecretInput id={keyId}
               key={baseUrl}
+              savedLength={shared ? source?.apiKey?.length || keyLengthOf(source) : keyLengthOf(initial)}
               configured={!!shared || !!retained}
-              revealSaved={shared && source?.apiKey ? async () => providers?.configs[shared]?.apiKey : undefined}
+              revealSaved={!host && shared && source?.apiKey ? async () => providers?.configs[shared]?.apiKey : undefined}
               className="em-input em-input-compact w-full h-8 px-2.5 text-xs text-text-primary"
               value={apiKey}
               placeholder={protocol === "google" ? "AIza..." : "sk-..."}
@@ -272,8 +277,8 @@ export function CustomImageEndpointDialog({
                 setApiKey(e.target.value);
                 setError("");
               }}
-            />,
-          )}
+            />
+          </div>
           {protocol === "template" ? (
             field(uiText("pi.endpointModel"), input(model, setModel))
           ) : (

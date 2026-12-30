@@ -41,7 +41,7 @@ import { MINTBOT_STYLES, MINTBOT_THINKING } from "../../shared/mintbot";
 import type { MintBotCompanionState, MintBotProfile, MintBotSource, MintBotTaskRun, MintBotPinEdge } from "../../shared/mintbot";
 import type { AgentService } from "./agent-service";
 import { appEventBus } from "./app-event-bus";
-import { createMintBotHistoryTools, projectResearchHistory, type MintBotProjectReader } from "./mintbot-history-mcp";
+import { projectSessionStatus, createMintBotHistoryTools, projectResearchHistory, type MintBotProjectReader } from "./mintbot-history-mcp";
 import { createWebTools } from "./builtin-mcp";
 import { describeMiBoWebTool } from "./mibo-web-descriptions";
 import { type PreparedRole } from "../../shared/agent-templates";
@@ -1636,7 +1636,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       }),
       ...createMintBotHistoryTools(defineTool, projects, (_source,id,hasEvidence) => localReadDetails(id,hasEvidence), receivedAt, {
         source: () => activeSource(origin),
-        status: (id,projectId) => projects.get(projectId)?.exists ? agents.getChatStatus(id) : undefined,
+        status: (id,projectId) => projects.get(projectId)?.exists ? projectSessionStatus(agents.getBusyState(id)) : undefined,
         directory: async (...args) => {
           if (event) throw new Error("本轮任务回报不可查询会话目录。");
           return sessionDirectory(...args);
@@ -1796,7 +1796,7 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
           const messages = await getSessionMessages(target.sessionId, target.project.path);
           if (!activeSource(target.current)) throw new Error("来源项目窗口已关闭或切换。");
           return {
-            status: agents.getChatStatus(target.sessionId),
+            status: projectSessionStatus(agents.getBusyState(target.sessionId)),
             messages: messages.filter(entry => entry.type !== "toolResult").map(entry => ({
               role: entry.type,
               text: messageText((entry.message as { content?: unknown }).content),
@@ -1847,11 +1847,12 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       return id;
     }
     async function postToOrdinary(projectId:string, sessionId:string, instruction:string, callId:string,
-      options: {workspaceId?:string;title?:string; delivery?:z.infer<typeof deliverySchema>; continuation?:{taskId:string;runId:string}} = {}) {
+      options: {workspaceId?:string;title?:string; mode?:"steer"|"followUp"; delivery?:z.infer<typeof deliverySchema>; continuation?:{taskId:string;runId:string}} = {}) {
       const workspaceId=options.workspaceId ?? assertEventTarget(projectId,sessionId);
       const receipt = await projectSessions.send({
         projectId,...(workspaceId ? {workspaceId} : {}),sessionId,instruction,title:options.title,requestId,
         operationId:localSessionOperationId(requestId,callId,"send"),
+        ...(options.mode==="steer" ? {mode:options.mode} : {}),
         ...(options.continuation ? {continuation:options.continuation} : {}),
         finalOnly:options.delivery==="final",...(options.delivery==="quiet" ? {muted:true} : {}),
       },signal);
@@ -1903,13 +1904,15 @@ export function createBotRuntime(host:BotHost, store:Store, coordinator:SessionC
       },
     }),defineTool({
       name:"send_to_project_session",label:"向普通项目会话发消息",
-      description:"向指定的已有开发会话发送 instruction，适合代发用户原话或继续项目工作。会话忙时排队，接收或排队回执不代表执行完成。",
+      description:"向指定的已有开发会话发送 instruction，适合代发用户原话或继续项目工作。根据用户意图选择 mode。会话空闲时直接发送，接收或排队回执不代表执行完成。",
       parameters:{type:"object",additionalProperties:false,properties:{projectId:projectParameter,sessionId:{type:"string"},
-        instruction:{type:"string"},delivery:deliveryParameter},required:["sessionId","instruction"]},
+        instruction:{type:"string"},mode:{type:"string",enum:["followUp","steer"],
+          description:"followUp（默认）等当前工作结束后继续。steer 在当前执行的下一个可接收点补充或修正要求，不会中止正在执行的工具或代替用户确认。"},
+        delivery:deliveryParameter},required:["sessionId","instruction"]},
       async execute(callId,raw) {
         const args=z.object({projectId:z.string().trim().min(1).optional(),sessionId:z.string().trim().min(1).max(256),
           instruction:z.string().min(1).refine(text=>!!text.trim()),
-          delivery:deliverySchema}).strict().parse(raw);
+          mode:z.enum(["followUp","steer"]).optional(),delivery:deliverySchema}).strict().parse(raw);
         const projectId=projectForSession(args.projectId);
         const workspaceId=requireOrdinaryRequest("send",projectId,args.sessionId);
         const receipt=await postToOrdinary(projectId,args.sessionId,args.instruction,callId,{...args,workspaceId});

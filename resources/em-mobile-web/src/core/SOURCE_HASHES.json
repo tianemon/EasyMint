@@ -1,8 +1,8 @@
 {
   "protocol/types.ts": {
     "source": "protocol/types.ts",
-    "sha256": "c33e09b64bb36be6fe66cfa3a4b2a077c443851670449e07f5007ebd11870794",
-    "localSha256": "34dca2ec18dc81f39d844bc27b3ad95a4313dadafdbc0d0f76e91aae55c18641",
+    "sha256": "0ecd7173313bf6cd11d5bc546871837ca75ced2e120409097ede4eb128c04453",
+    "localSha256": "ff76ebe2507f0243e47101c2286b2ae80defb072810705a58b50f96669dabdb3",
     "adaptation": "Shared project commands, timestamp, and activity fields; excludes native MiBo pairing."
   },
   "protocol/crypto.ts": {
@@ -111,8 +111,8 @@
   },
   "core/useRemoteEvents.ts": {
     "source": "session/useRemoteEvents.ts",
-    "sha256": "009eac1346cad7b823eab752d033bc5b94bfa94a883cdb26470e502c15cd85ba",
-    "localSha256": "22b9ec9463bc9e8b61030723c0bf1f592c3876209f949783127b36fc1f639078",
+    "sha256": "2f8146021b5ffb919161b8809922d7085cb784bee837e2ff7617992cb9bac310",
+    "localSha256": "e0e79f4b8bc14c978eca8752183abd866c749dcc309b81610caabc908ea2af9e",
     "adaptation": "Browser retains worker stream coalescing, honors active stream kind, and uses authorized project image counts/bytes."
   },
   "core/useSessionActions.ts": {
@@ -157,5 +157,11 @@
     "source": "session/generated-images.ts",
     "localSha256": "a70aeb8507770c19864f0b709ce0b9263d7a7556269c8f49ef07c9e8350a98fb",
     "sha256": "a70aeb8507770c19864f0b709ce0b9263d7a7556269c8f49ef07c9e8350a98fb"
+  },
+  "core/project-cards.ts": {
+    "source": "session/project-cards.ts",
+    "sha256": "d74aafed889afbdb9752aef39bd65cecd4e681f40edf8e4394a80ae4d8ae53e0",
+    "localSha256": "e95555b7b657d04d3a7fb8bfc82fcc9e69f64f19fd951f56065db8ac17edbd3c",
+    "adaptation": "Shared project card state. The mobile copy has a generated header."
   }
 }

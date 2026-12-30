@@ -296,7 +296,7 @@ export function RichEditor({
         attachmentNode("attachment", port, w, (a) => current.current.open(a)),
       ],
       editorProps: {
-        attributes: { role: "textbox", "aria-label": w.body, "aria-multiline": "true", spellcheck: "true" },
+        attributes: { role: "textbox", "aria-label": w.body, "data-placeholder": w.startNote, "aria-multiline": "true", spellcheck: "true" },
         handlePaste: (_view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
           if (!files.length) return false;
@@ -600,7 +600,7 @@ export function RichEditor({
       <div
         ref={element}
         className="pp-body"
-        data-placeholder={w.startNote}
+        data-empty={!composing && body.content?.length === 1 && body.content[0]?.type === "paragraph" && !body.content[0].content?.length}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
       />

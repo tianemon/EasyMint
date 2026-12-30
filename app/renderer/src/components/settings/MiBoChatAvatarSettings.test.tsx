@@ -51,8 +51,13 @@ it("follows only an enabled desktop character, restores the independent image, a
     expect(saveAppearance).toHaveBeenCalledExactlyOnceWith("builder");
     await act(async()=>dialog.querySelector<HTMLButtonElement>("button")!.click());
     await click("mibo.avatar.follow");
-    expect(portrait().style.backgroundImage).toContain("teacher-idle.png");
+    expect(portrait().style.backgroundImage).toContain("/chat/teacher.png");
     expect(button("collaboration.changeAvatar")?.disabled).toBe(true);
+    expect(button("mibo.avatar.illustrated")?.getAttribute("aria-pressed")).toBe("true");
+    await click("mibo.avatar.vector");
+    expect(portrait().style.backgroundImage).toContain("/teacher-open.svg");
+    await click("mibo.avatar.illustrated");
+    expect(portrait().style.backgroundImage).toContain("/chat/teacher.png");
     await click("mintbot.companion.desktop");
     expect(button("mibo.avatar.follow")).toBeUndefined();
     expect((portrait() as HTMLImageElement).src).toBe(webp);
@@ -62,7 +67,7 @@ it("follows only an enabled desktop character, restores the independent image, a
     await click("mintbot.companion.desktop");expect(button("mibo.avatar.follow")?.getAttribute("aria-checked")).toBe("true");
     await click("mibo.avatar.follow");await click("collaboration.changeAvatar");
     await act(async()=>document.querySelector<HTMLElement>('[role="dialog"] [data-avatar="catgirl"]')!.closest("button")!.click());
-    expect(portrait().style.backgroundImage).toContain("/catgirl-idle.png");
+    expect(portrait().style.backgroundImage).toContain("/chat/cat.png");
     await click("collaboration.changeAvatar");await click("mibo.avatar.custom");
     expect((portrait() as HTMLImageElement).src).toBe(webp);
   }finally{

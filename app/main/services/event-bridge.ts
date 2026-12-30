@@ -1,3 +1,4 @@
+import { miboSteerType } from "./mibo-project-source";
 import { responsePhase, type ResponsePhase } from "../../shared/response-phase";
 import { toolResultForUi, type ToolPresentation } from "../../shared/tool-presentation";
 import { parseSessionEntryTime } from "../../shared/session-time";
@@ -379,7 +380,14 @@ export function bridgeSessionEvents(
           });
         } else {
           const customType = (msg as { customType?: string }).customType;
-          if (customType === "system_message") {
+          // Emit once, only after Pi admits the forwarded input. Both modes
+          // now use the same sequenced stream and reconnect buffer.
+          const details = (msg as {details?:Record<string,unknown>}).details;
+          if ((msg.role === "user" || (msg.role === "custom" && customType === miboSteerType)) &&
+              details?.source === "mintbot" && typeof details.messageId === "string") {
+            callbacks.onEvent({type:"user_message",sessionId:"",text:extractUserText(msg),
+              timestamp:msg.timestamp,details:{source:"mintbot",messageId:details.messageId}});
+          } else if (customType === "system_message") {
             callbacks.onEvent({
               type: "custom_event",
               sessionId: "",

@@ -98,7 +98,7 @@ export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope })
 
   const settings = view?.settings;
   return (
-    <div className={`flex min-h-0 flex-col gap-4 text-xs ${scope === "global" ? "em-global-memory" : "h-full"}`}>
+    <div className={`flex min-h-0 flex-col gap-4 text-xs ${scope === "global" ? "em-global-memory" : "min-w-0"}`}>
       {scope === "global" && <>
       <div className="flex shrink-0 items-center justify-between gap-3">
         <p className="text-text-primary">{uiText("memory.enabled")}</p>
@@ -121,8 +121,8 @@ export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope })
       {stateError && <p role="alert" className="text-danger">{uiText("memory.stateFailed")} {stateError}</p>}
       </>}
       {scope==="bot"&&<p className="text-text-secondary leading-relaxed">{uiText("mintbot.tone.recallHint")}</p>}
-      <label className="flex flex-col gap-2 min-h-40 flex-1">
-        <span className="text-text-primary">{MEMORY_DOCUMENT_FILES[scope]}</span>
+      <label className={scope === "bot" ? "flex flex-col gap-2 min-h-56" : "flex flex-col gap-2 min-h-40 flex-1"}>
+        {scope !== "bot" && <span className="text-text-primary">{MEMORY_DOCUMENT_FILES[scope]}</span>}
         <textarea aria-label={MEMORY_DOCUMENT_FILES[scope]} aria-busy={!document && !documentError}
           spellCheck={false} disabled={!document || busy === "document"}
           value={draft ?? document?.content ?? ""} onChange={event => edit(event.target.value === document?.content ? null : event.target.value)}
@@ -130,11 +130,20 @@ export function MemoryTab({ scope = "global" }: { scope?: MemoryDocumentScope })
       </label>
       {documentError && <p role="alert" className="text-danger break-words">{documentError}</p>}
       {actionError && <p role="alert" className="text-danger break-words">{actionError}</p>}
-      {draft !== null && <div className="flex shrink-0 justify-end gap-2">
-        <button type="button" className="settings-action" data-tone="quiet" onClick={discard} disabled={!!busy}>
+      {(draft !== null || scope === "bot") && <div className="flex shrink-0 justify-end gap-2">
+        <button type="button" className="settings-action" data-tone="quiet" onClick={event => {
+          if (draft !== null) discard();
+          if (scope === "bot") {
+            const details = event.currentTarget.closest("details");
+            if (details) {
+              details.open = false;
+              details.querySelector("summary")?.focus();
+            }
+          }
+        }} disabled={!!busy}>
           {uiText("common.cancel")}
         </button>
-        <button type="button" className="settings-action btn-accent" onClick={save} disabled={!!busy}>
+        <button type="button" className="settings-action btn-accent" onClick={save} disabled={!!busy || draft === null}>
           {uiText("ui.AgentTemplateSettings.save")}
         </button>
       </div>}

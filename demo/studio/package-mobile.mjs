@@ -27,8 +27,18 @@ const keys = [
   "work",
   "finished",
 ];
+const takes = process.env.EM_TAKES_DIR && path.resolve(process.env.EM_TAKES_DIR);
+const repo = path.resolve(import.meta.dirname, "../..");
+if (takes && (takes === repo || takes.startsWith(repo + path.sep)))
+  throw Error("Choose a preview directory outside the repository");
+const shots = [
+  "type-0",
+  ...typing.phone.map((_, i) => "type-" + (i + 1)),
+  "posted",
+  "ask",
+];
 const saved = new Map();
-for (const name of new Set([...keys, ...phones])) {
+for (const name of new Set([...keys, ...shots, ...(takes ? phones : [])])) {
   const file = path.join(dir, name + ".png");
   if (!existsSync(file)) throw Error("Missing full frame: " + name);
   const source = await loadImage(readFileSync(file));
@@ -44,12 +54,6 @@ const output = path.resolve(import.meta.dirname, "../mobile");
 const temp = mkdtempSync(path.join(tmpdir(), "em-phone-"));
 try {
   const animation = ["-loop", "1", "-mixed", "-m", "4", "-q", "92"];
-  const shots = [
-    "type-0",
-    ...typing.phone.map((_, i) => "type-" + (i + 1)),
-    "posted",
-    "ask",
-  ];
   const times = [
     0,
     ...typing.phone.map((t) => Math.round(1000 * (t - 34.4))),
@@ -66,12 +70,11 @@ try {
   execFileSync(process.env.IMG2WEBP || "img2webp", [...animation, "-o", file], {
     stdio: "inherit",
   });
-  mkdirSync(path.join(output, "takes"), { recursive: true });
-  for (const [id, bytes] of saved)
-    writeFileSync(
-      path.join(output, keys.includes(id) ? "frames" : "takes", id + ".webp"),
-      bytes,
-    );
+  if (takes) mkdirSync(takes, { recursive: true });
+  for (const [id, bytes] of saved) {
+    const folder = keys.includes(id) ? path.join(output, "frames") : takes;
+    if (folder) writeFileSync(path.join(folder, id + ".webp"), bytes);
+  }
   writeFileSync(path.join(output, "frames/typing.webp"), readFileSync(file));
 } finally {
   rmSync(temp, { recursive: true, force: true });

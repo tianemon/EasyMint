@@ -53,11 +53,18 @@ function flowers(bunch:boolean){
     cone(-.67,2.04,.035,.053,0x155333,0x488744);
     leaf(0,.43,0,-.58,.45);leaf(0,.71,0,.55,.35);
     cone(1.14,.31,.055,.29,0x255738,0x58984d,.086);
-    bloom(0,1.52,0,.56);
+    leaf(0,1.16,-.04,-.35,.3);
+    leaf(0,1.16,-.04,.36,.32);
+    bloom(0,1.52,0,.615);
   }else{
     cone(-.63,.7,.31,.14,0xc79781,0xffe1bd,.018);
     cone(0,1.18,.14,1,0xbe856b,0xffe1bd,.16);
     cone(.52,.76,.53,1.12,0xebc9a2,0xfff4d8,.14);
+    cone(.81,.4,.78,1.116,0xffebcc,0xfff8ed,.17);
+    for(let j=0;j<7;j++){
+      const theta=j*tau/7;
+      leaf(.57*Math.cos(theta),1.2,.55*Math.sin(theta),.65*Math.cos(theta),.46+.29*Math.sin(theta*3));
+    }
     for(const s of [-1,1]){
       leaf(.43*s,.85,.51,.78*s,.62);
       leaf(.41*s,1.03,-.2,.32*s,.9);
@@ -84,7 +91,7 @@ export function makeRoses(stage:Group,left:Object3D,right:Object3D){
   let rose:Mesh|undefined,bouquet:Mesh|undefined;
   const other=new Vector3();
   const palm=(hand:Object3D,v:Vector3)=>stage.worldToLocal(hand.localToWorld(v.set(0,-.18,.06)));
-  return (single:number,both:number,lean:number)=>{
+  return (single:number,both:number,lean:number,follow:number)=>{
     if(rose)rose.visible=false;
     if(bouquet)bouquet.visible=false;
     if(!single&&!both)return;
@@ -93,7 +100,9 @@ export function makeRoses(stage:Group,left:Object3D,right:Object3D){
     item.visible=true;
     palm(left,item.position);
     if(both)item.position.lerp(palm(right,other),.5);
-    item.rotation.set((both?.43:.1)+.2*lean,0,both?.03:-.42+.16*lean);
+    const rise=single||both;
+    item.rotation.set((both?.34:.086)+.27*lean-.14*follow,
+      (both?-.15:.21)*follow,(both?.025:-.48+.25*lean)-.13*follow-.46*(1-rise));
     item.scale.setScalar(single||both);
     item.updateMatrixWorld(true);
   };

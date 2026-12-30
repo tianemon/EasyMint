@@ -105,6 +105,24 @@
     "guide": true
   },
   {
+    "id": "reminders",
+    "label": "MiBo 定时提醒",
+    "icon": "CalendarClock",
+    "group": "可互动",
+    "hint": "新建一条示例提醒，调整重复方式或暂停。演示不会触发真实通知。",
+    "duration": 14000,
+    "guide": true
+  },
+  {
+    "id": "designlibrary",
+    "label": "UI 风格库",
+    "icon": "PanelsTopLeft",
+    "group": "可互动",
+    "hint": "从工具箱打开风格库，按用途切换页面、组件和报表样例。",
+    "duration": 15000,
+    "guide": true
+  },
+  {
     "id": "report",
     "label": "古法改版",
     "icon": "Columns2",

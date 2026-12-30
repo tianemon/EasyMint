@@ -89,6 +89,18 @@ function RoleEditor({ onClose,instanceId,disabled=false }: { instanceId?:string;
       {justSaved && <small role="status" className="text-text-secondary">{uiText("ui.EditorPanel.saved")}</small>}
       <button type="button" disabled={saving||disabled||conflict||!draft} className="settings-action mr-auto" data-tone="quiet"
         onClick={() => void save(true)}>{uiText("collaboration.restore")}</button>
+      {inline && !conflict && <button type="button" className="settings-action" data-tone="quiet"
+        disabled={saving || disabled || !draft} onClick={event => {
+          edited.current = false;
+          setDraft(draftRef.current);
+          setJustSaved(false);
+          setError("");
+          const details = event.currentTarget.closest("details");
+          if (details) {
+            details.open = false;
+            details.querySelector("summary")?.focus();
+          }
+        }}>{uiText("common.cancel")}</button>}
       <button type="submit" disabled={saving||disabled||conflict||!draft||(inline&&!edited.current)} className="settings-action btn-accent">
         {uiText(inline?"mintbot.saveWorkRules":"ui.AgentTemplateSettings.save")}
       </button>

@@ -1,5 +1,5 @@
 import { MiBoImport, voiceKeyMatches } from "./MiBoImport";
-import { SecretInput } from "./SecretInput";
+import { KeyStorageHelp, SecretInput } from "./SecretInput";
 import { Play, Square } from "lucide-react";
 import { useEffect, useState, useRef } from "react";
 import { miBoCustomVoiceIdPattern, miBoLiveModels, miBoOpenAiLiveModels, type MiBoLiveSettings, type MiBoLiveSettingsChange, type MintBotVoiceAlpha } from "@shared/mibo-voice";
@@ -138,7 +138,8 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
         value={workspace} onChange={event=>{setWorkspace(event.target.value);setSaved("");}}/>
     </>}
     <div className="mibo-tool-heading">
-      <label htmlFor="mibo-live-key">{uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")}</label>
+      <div className="flex flex-wrap items-center gap-1"><label htmlFor="mibo-live-key">{uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")}</label>
+        <KeyStorageHelp name={uiText(provider==="qwen"?"miboLive.qwenApiKey":"miboLive.apiKey")} /></div>
       {!(current?.profiles?.[provider].configured ?? current?.configured) && <MiBoImport key={instanceId+":"+provider} disabled={disabled || !!key}
       options={async()=>Object.values((await window.electronAPI.settings.get()).apiProviders?.configs??{})
         .filter(row=>voiceKeyMatches(row,provider)).map(row=>({value:row.id,label:row.name}))}
@@ -150,6 +151,7 @@ export function MintBotLiveSettings({api}:{api:Pick<MintBotVoiceAlpha,"settings"
     </div>
     <div className="mintbot-profile-row flex-wrap">
       <SecretInput key={instanceId+":"+provider} id="mibo-live-key" className="em-input w-full" containerClass="flex-[1_0_8rem] max-w-full"
+        savedLength={current?.profiles?.[provider].keyLength ?? current?.keyLength}
         configured={current?.profiles?.[provider].configured ?? current?.configured}
         revealSaved={instanceId && api.revealKey ? () => api.revealKey!(instanceId,provider) : undefined}
         disabled={disabled} maxLength={512} value={key}

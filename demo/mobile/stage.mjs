@@ -31,7 +31,8 @@ const modules = path.join(mobile, "node_modules"),
   exe = path.join(modules, "expo/bin/cli");
 if (!existsSync(exe)) throw Error("Install EasyMintMobile dependencies first");
 const htmlPreview = process.argv.includes("--html");
-const ref = process.env.EM_MOBILE_REF || (htmlPreview ? versions.androidHtml : process.argv.includes("--plugins") ? versions.androidPlugins : process.argv.includes("--paper") ? versions.androidPaper : versions.android);
+const portraits = process.argv.includes("--portraits");
+const ref = process.env.EM_MOBILE_REF || (portraits ? versions.androidPortraits : process.argv.includes("--network") ? versions.androidNetwork : htmlPreview ? versions.androidHtml : process.argv.includes("--voice") ? versions.androidVoice : process.argv.includes("--plugins") ? versions.androidPlugins : process.argv.includes("--paper") ? versions.androidPaper : versions.android);
 const git = (args) =>
   execFileSync("git", args, { cwd: mobile, maxBuffer: 96 * 1024 * 1024 });
 const sha = git([
@@ -59,7 +60,7 @@ execFileSync("tar", ["-xf", "-", "-C", src], {
   ]),
 });
 symlinkSync(modules, path.join(src, "node_modules"), "junction");
-for (const f of ["fixture.js", "sensor.js", "metro.config.cjs"])
+for (const f of ["fixture.js", "sensor.js", "voice-store.js", "metro.config.cjs"])
   copyFileSync(
     path.join(import.meta.dirname, f),
     path.join(src, path.basename(f)),
@@ -75,6 +76,7 @@ const sample = JSON.parse(
   ),
 );
 if(process.argv.includes("--plugins"))sample.plugins=true;
+if(portraits)sample.portraits=true;
 if (htmlPreview) {
   if (scenario === "gufa") throw Error("Choose --html or --gufa.");
   const bytes=readFileSync(path.join(import.meta.dirname,"../../docs/demo/menu.html"));
@@ -121,6 +123,8 @@ execFileSync(
     env: {
       ...process.env,
       EM_MOBILE_NODE_MODULES: modules,
+      EM_PORTRAIT_DEMO: portraits ? "1" : "0",
+      EM_VOICE_DEMO: process.argv.includes("--voice") ? "1" : "0",
       EXPO_OFFLINE: "1",
       EXPO_NO_TELEMETRY: "1",
       NODE_ENV: "production",

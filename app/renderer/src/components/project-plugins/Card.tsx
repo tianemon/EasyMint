@@ -1,3 +1,5 @@
+import { selectedFields } from "@shared/card-submission";
+export { selectedFields } from "@shared/card-submission";
 import { useEffect, useState, useRef } from "react";
 import { Check, ChevronRight, Search, Pin, PinOff, RefreshCw, Send } from "lucide-react";
 import type { CardItem, CardNode, ProjectCard } from "@shared/project-plugins";
@@ -118,20 +120,6 @@ function Checklist({
       </div>
     </>
   );
-}
-export function selectedFields(card: ProjectCard, button: CardNode) {
-  const fields = new Set(button.fields ?? []);
-  const selection = Object.create(null) as ProjectCard["values"];
-  const refs = Object.create(null) as Record<string, string>;
-  const visit = (node: CardNode) => {
-    if (node.id && fields.has(node.id) && (node.type === "input" || node.type === "checklist")) {
-      selection[node.id] = card.values[node.id] ?? (node.type === "input" ? "" : []);
-      if (node.dataRef) refs[node.id] = node.dataRef;
-    }
-    node.children?.forEach(visit);
-  };
-  visit(card.root);
-  return { selection, ...(Object.keys(refs).length ? { refs } : {}) };
 }
 type Props = Receipt & {
   project: string;

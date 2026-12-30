@@ -250,7 +250,10 @@ export function registerTools({ fixtureGeneration, fixture, gate, wireRequest, w
     await ask()
     const installed=prefixes.at(-1)
     expect(installed).toContain("ext_list_kit_unique")
-    expect(installed).not.toMatch(/mibo\.ui|mibo\.features|厘米换算|skills\/lines\/SKILL.md/)
+    // The core plugin_project schema documents mibo.features. Installed packages
+    // must not introduce extra UI placements or skill contents in the wire tools.
+    expect(installed?.match(/mibo\.features/g)).toEqual(prefixes[0]!.match(/mibo\.features/g));
+    expect(installed).not.toMatch(/mibo\.ui|厘米换算|skills\/lines\/SKILL.md/)
     for(const id of ["weixin","qq"]){
       const reply=vi.fn(async()=>{})
       const seen:string[]=[]
@@ -273,6 +276,15 @@ export function registerTools({ fixtureGeneration, fixture, gate, wireRequest, w
     await vi.waitFor(()=>expect(reply).toHaveBeenCalledOnce(),{timeout:4000});
     expect(catalogs.at(-1)).not.toContain("web_search");
     expect(catalogs.at(-1)).not.toContain("web_fetch");
+    // The same generation must regain every direct tool on the very next request.
+    features.web=true;
+    const current = await ipc("plugins",{instanceId}) as import("../../../shared/mibo-plugins").PluginSettings;
+    const direct = current.groups.find(group=>group.id==="builtin")!.tools
+      .filter(tool=>tool.effective==="direct" || tool.effective==="model-only").map(tool=>tool.name);
+    await ask();
+    expect(catalogs.at(-1)).toEqual(expect.arrayContaining(direct));
+    expect(catalogs.at(-1)).toEqual(expect.arrayContaining(catalogs[0]!));
+    expect(catalogs.at(-1)!.filter(name=>name==="web_search")).toHaveLength(1);
    }finally{
      fixture.searchPage=undefined;fixture.fetchPage=undefined;
      await channels.close();await fixture.pause?.(true);await schedules.close();fixture.handlers.clear();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { it, expect, beforeEach, afterEach, vi } from "vitest";
 import { LedgerStore, type Action } from "./store";
 import { ledgerTools } from "./tools";
+import { ledgerDraft } from "./renderer/month";
 let base: string;
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "mibo-ledger-test-"));
@@ -55,6 +56,33 @@ it("rejects partial batches, handles equal purchases, transfer, void and CSV saf
   expect(run("query", { limit: 1 }).next).toBe(1);
   expect(readFileSync(run("export").path, "utf8")).toContain("'=1+1");
 });
+it("passes only the selected ledger references to chat and respects subsequent edits", async () => {
+  const { rows } = run("add", { entries: Array(3).fill({ ...expense, note: "私人备注", account: "个人账户" }) });
+  const [first, second, another] = rows;
+  const labels = { expense: "支出", income: "收入", transfer: "转账", refund: "退款" };
+  const text = ledgerDraft([second, first], "已选 2 笔账单", labels, "已作废");
+  expect(text).not.toContain(another.id);
+  expect(text).not.toMatch(/私人备注|个人账户|128.00/);
+  const ids = text.match(/[a-f0-9-]{36}/g);
+  expect(ids).toEqual([second.id, first.id]);
+  const tools = ledgerTools(new LedgerStore(base), "run", () => {}, () => {});
+  const call = async (action: string, input: object) => {
+    const tool = tools.find(t => t.name === "ledger_" + action)!;
+    const result = await tool.execute(randomUUID(), input, undefined, undefined, {} as never);
+    const part = result.content[0];
+    if (part?.type !== "text") throw Error("Missing ledger result");
+    return JSON.parse(part.text);
+  };
+  expect((await call("query", { ids })).total).toBe(2);
+  expect((await call("summary", { ids })).totals[0].net).toBe("256.00");
+  const target = { id: first.id, revision: first.revision };
+  const { rows: changed } = await call("void", { targets: [target] });
+  expect(ledgerDraft(changed, "已选 1 笔账单", labels, "已作废")).toContain("已作废");
+  expect((await call("query", { ids: [first.id], status: "void" })).rows[0].revision).toBe(2);
+  await expect(call("restore", { targets: [target] })).rejects.toThrow(/版本冲突/);
+  expect((await call("query", { ids: [another.id] })).rows[0]).toEqual(another);
+});
+
 it("checks private access and live state at invocation", async () => {
   let enabled = true;
   const changed = vi.fn();
@@ -67,10 +95,10 @@ it("checks private access and live state at invocation", async () => {
     changed,
   );
   expect(tools).toHaveLength(8);
-  await tools[0].execute("one", { entries: [expense] });
+  await tools[0].execute("one", { entries: [expense] }, undefined, undefined, {} as never);
   expect(changed).toHaveBeenCalledOnce();
   enabled = false;
-  for (const tool of tools) await expect(tool.execute("two", {})).rejects.toThrow("disabled");
+  for (const tool of tools) await expect(tool.execute("two", {}, undefined, undefined, {} as never)).rejects.toThrow("disabled");
 });
 
 it("exports a consistent snapshot with selected fields, currencies and no hidden detail", () => {

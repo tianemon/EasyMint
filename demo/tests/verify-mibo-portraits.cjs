@@ -15,6 +15,18 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     await page.goto(new URL("demo/guide.html?scene=dispatch", base).href);
     const launcher = page.locator(".mintbot-launcher .mintbot-line-portrait");
     await page.locator(".mintbot-chat-avatar").first().click();
+    const colors = page.locator('[role="dialog"] .mintbot-color-portrait');
+    await colors.first().waitFor();
+    assert.equal(await colors.count(), 6);
+    for (const item of await colors.all()) {
+      assert(await item.evaluate(async el => {
+        const css = getComputedStyle(el);
+        const image = new Image();
+        image.src = css.backgroundImage.slice(5,-2);
+        await image.decode();
+        return image.naturalWidth > 0 && css.borderRadius === "0px" && css.backgroundColor === "rgba(0, 0, 0, 0)";
+      }));
+    }
     const options = page.locator('[role="dialog"] .mintbot-line-portrait');
     await options.first().waitFor();
     assert.equal(await options.count(), 6);

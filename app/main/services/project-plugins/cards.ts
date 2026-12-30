@@ -103,7 +103,7 @@ export class CardStore {
   constructor(
     private base: string,
     private runtime: PackageRuntime,
-    private changed: (uiId: string) => void = () => {},
+    private changed: (uiId: string, session: string) => void = () => {},
   ) {}
   private db() {
     if (this.closed) throw Error("界面存储已关闭");
@@ -331,6 +331,7 @@ export class CardStore {
        DO UPDATE SET revision=excluded.revision,body=excluded.body`,
       )
       .run(session, uiId, card.revision, JSON.stringify(card));
+    if (previous) this.changed(uiId, session);
     return { uiId, revision: card.revision, state: "stored", fallback: card.fallback };
   }
   read(session: string, k: RecordKey): ProjectCard {
@@ -359,6 +360,7 @@ export class CardStore {
     if (card.revision !== q.revision) throw Error("界面版本已变化");
     if (q.action === "pin") {
       this.db().prepare("UPDATE cards SET pin=? WHERE session=? AND id=?").run(q.title, session, q.uiId);
+      this.changed(q.uiId, session);
       return this.read(session, q);
     }
     this.current(card);
@@ -368,7 +370,7 @@ export class CardStore {
       card.version++;
       delete card.receipt;
       const saved = this.save(session, card);
-      this.changed(q.uiId);
+      this.changed(q.uiId, session);
       return saved;
     }
     auth.manage();
@@ -390,7 +392,7 @@ export class CardStore {
         this.current(live);
         live.receipt = JSON.stringify(value, null, 2);
         this.save(session, live);
-        this.changed(q.uiId);
+        this.changed(q.uiId, session);
       } catch {
         /* The owner may have closed the page or retired the operation. */
       }
@@ -410,7 +412,7 @@ export class CardStore {
       throw Error("操作已执行，界面已更新，请查看操作记录");
     current.receipt = JSON.stringify(result ?? null, null, 2);
     const saved = this.save(session, current);
-    this.changed(q.uiId);
+    this.changed(q.uiId, session);
     return saved;
   }
 }

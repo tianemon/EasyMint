@@ -109,7 +109,7 @@ export function packageTools(
       required: ["action"],
       properties: {
         action: { type: "string", description: "environment、slots、list 查询环境、入口和安装列表。inspect、read、write、build、test、install、import、export、configure、rollback、remove、service、logs 操作插件。" },
-        input: { type: "object", description: "按 id 定位。read 默认草稿，installed=true 读取安装版。write 传 manifest、files 或 fileIds，和 build 使用草稿 revision。import 传 fileId 或 bundle。test、install 传候选 digest。安装及变更传安装 revision，新建为 0。configure 可指定工具 name 和 enabled、mode。rollback 的 version 填历史修订号，service 的 state 为 start、health 或 stop。" },
+        input: { type: "object", description: "按 id 定位。read 默认草稿，installed=true 读取安装版。write 传 manifest、files 或 fileIds，和 build 使用草稿 revision。仅供用户从宫格打开的功能在 manifest.placements 声明 mibo.features，纯后台工具可省略 placements。import 传 fileId 或 bundle。test、install 传候选 digest。安装及变更传安装 revision，新建为 0。configure 可指定工具 name 和 enabled、mode。rollback 的 version 填历史修订号，service 的 state 为 start、health 或 stop。" },
       },
       additionalProperties: false,
     },

@@ -209,8 +209,8 @@ export function MiBoDeliveryCard({file,live,relay}:{relay?:Omit<ThrowCard,"fileI
         />
       </div>, document.body)}
     {visible&&!rasterImage&&createPortal(<div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-6" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
-      <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name} className={`mibo-delivery-preview flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-surface text-text-primary shadow-xl ${saveOnly?"mibo-delivery-preview-save-only":compact?"mibo-delivery-preview-text":"h-[85vh] w-[min(900px,95vw)]"}`}>
-        <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
+      <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name} className={`mibo-delivery-preview flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] em-panel text-text-primary shadow-xl ${saveOnly?"mibo-delivery-preview-save-only":compact?"mibo-delivery-preview-text":"h-[85vh] w-[min(900px,95vw)]"}`}>
+        <header className="flex shrink-0 items-center gap-3 px-4 py-3">
           <span className="min-w-0 flex-1 truncate" data-em-tooltip={name}>{name}</span>
           {!saveOnly&&saveButton}
           <button data-preview-close className="mibo-delivery-card-menu" aria-label={uiText("mintbot.delivery.close")} onClick={close}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>

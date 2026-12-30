@@ -13,7 +13,7 @@ import type { Store } from "./store";
 import { MintBotAgentPool } from "./mintbot-agent-pool";
 import { MintBotInputs } from "./mintbot-inputs";
 import { MintBotHandoff } from "./mintbot-handoff";
-import { localMintBotProjectReader } from "./mintbot-history-mcp";
+import { projectSessionStatus, localMintBotProjectReader } from "./mintbot-history-mcp";
 import { localMintBotProjectSessions } from "./mintbot-local-sessions";
 import { isWithin } from "./permission/access-policy";
 import { ordinaryExportPathInput } from "../../shared/mibo-ordinary-file";
@@ -32,7 +32,7 @@ import { readMiBoDeviceStatus, supportsMiBoDeviceStatus } from "./mibo-device-st
 const projectKey = z.string().min(1).max(500);
 const sessionKey = z.string().min(1).max(256);
 const baseTask = z.object({ projectId: projectKey, requestId: z.uuid(), operationId: z.uuid(), workspaceId: z.string().optional() });
-const sendTask = baseTask.extend({ sessionId: sessionKey, instruction: z.string().min(1), title: z.string().optional(),
+const sendTask = baseTask.extend({ mode:z.enum(["steer","followUp"]).optional(), sessionId: sessionKey, instruction: z.string().min(1), title: z.string().optional(),
   finalOnly: z.boolean().optional(), muted: z.boolean().optional(),
   continuation: z.object({ taskId: z.uuid(), runId: z.uuid() }).strict().optional(),
 }).strict();
@@ -187,6 +187,11 @@ export function miBoDevice(connection: MiBoConnection, store: Store, projects: P
         if (!allowed(args.project)) throw new Error("目标项目未授权读取。");
         const page = await history.read(args, signal, undefined, transcript);
         if (!allowed(args.project)) throw new Error("目标项目授权已经变化。");
+        if (args.action === "list_sessions" && "sessions" in page && Array.isArray(page.sessions)) {
+          return { ...page, sessions: page.sessions.map(row => ({
+            ...row, status: projectSessionStatus(agents.getBusyState(row.sessionId)),
+          })) };
+        }
         return page;
       }
       case "create": {

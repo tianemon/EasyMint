@@ -1,0 +1,74 @@
+const assert=require("node:assert/strict");
+const {chromium}=require(process.env.EM_PLAYWRIGHT_MODULE||"playwright-core");
+(async()=>{
+  const browser=await chromium.launch({headless:true,executablePath:process.env.EM_CHROME||undefined});
+  try{
+    for(const [width,theme] of [[770,"light"],[770,"dark"],[385,"dark"]]){
+      const page=await browser.newPage({viewport:{width,height:740}});
+      page.setDefaultTimeout(6000);
+      await page.goto(new URL("demo/index.html?scene=window&reference=mibo-network&theme="+theme,process.env.EM_DEMO_URL).href);
+      const capture=async name=>{
+        if(!process.env.EM_NETWORK_PREVIEW)return;
+        await page.evaluate(async()=>{await document.fonts.ready;await Promise.all(document.getAnimations().filter(a=>a.effect?.getTiming().iterations===1).map(a=>a.finished.catch(()=>{})));});
+        await page.screenshot({path:process.env.EM_NETWORK_PREVIEW+"/"+theme+"-"+width+"-"+name+".png",fullPage:true});
+      };
+      const title=page.getByRole("button",{name:"联网方式",exact:true});
+      const toggle=page.getByRole("switch",{name:"远程访问"});
+      const info=page.getByRole("dialog",{name:"联网方式"});
+      await title.waitFor();
+      assert.equal(await title.locator("span").evaluate(el=>getComputedStyle(el).textDecorationStyle),"dashed");
+      assert.equal(await title.locator("svg").count(),1);
+      assert.equal(await toggle.getAttribute("aria-checked"),"false");
+      await page.locator(".mh-device-name").first().waitFor();
+      await capture("page");
+      await title.locator("span").click();
+      await info.waitFor();
+      for(const label of ["EasyTier","正常联网","局域网接入","远程访问"])assert((await info.innerText()).includes(label));
+      const rect=await info.boundingBox();
+      assert(rect.x>=0&&rect.x+rect.width<=width&&rect.y>=0&&rect.y+rect.height<=740);
+      await capture("help");
+      await page.keyboard.press("Escape");
+      await info.waitFor({state:"hidden"});
+      await title.locator("svg").click();
+      await info.waitFor();
+      await page.mouse.click(4,4);
+      await info.waitFor({state:"hidden"});
+      assert.equal(await toggle.getAttribute("aria-checked"),"false");
+      const lan=page.getByRole("switch",{name:"局域网接入"});
+      assert.equal(await lan.getAttribute("aria-checked"),"false");
+      const switches=await page.locator(".mh-settings [role=switch]").evaluateAll(rows=>rows.map(r=>r.getBoundingClientRect().right));
+      assert.equal(switches.length,5);
+      assert(Math.max(...switches)-Math.min(...switches)<1);
+      assert(await page.locator(".mh-settings").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      const scan=page.getByRole("button",{name:"手机扫码连接",exact:true});
+      assert(await scan.isDisabled());
+      await toggle.click();
+      await page.locator('[role=switch][aria-label="局域网接入"][aria-checked=true]').waitFor();
+      await page.getByText("已就绪",{exact:true}).waitFor();
+      assert(await scan.isEnabled());
+      await capture("on");
+      assert.equal(await scan.locator("svg").count(),1);
+      await page.getByText("操作项目",{exact:true}).waitFor();
+      await scan.click();
+      await page.locator('img[src^="data:image/png"]').first().waitFor();
+      await page.keyboard.press("Escape");
+      await toggle.click();
+      await page.getByText("已就绪",{exact:true}).waitFor({state:"hidden"});
+      await lan.click();
+      await page.locator('[role=switch][aria-label="局域网接入"][aria-checked=false]').waitFor();
+      await lan.click();
+      await page.locator('[role=switch][aria-label="局域网接入"][aria-checked=true]').waitFor();
+      await page.getByText("远程部署",{exact:true}).click();
+      const select=page.getByRole("button",{name:"主机地址"});
+      await select.focus();
+      await select.press("Enter");
+      await page.getByRole("listbox").waitFor();
+      await capture("remote");
+      await page.keyboard.press("Escape");
+      await page.getByText("本地部署",{exact:true}).click();
+      await lan.waitFor();
+      await page.close();
+      console.log("PASS MiBo network controls",width,theme);
+    }
+  }finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -63,12 +63,13 @@ describe("MCP 配置：唯一位置与首次落点", () => {
     const settings = { capabilities: { vision, web: { apiKey: "web-key" } }, env: { CUSTOM_TOKEN: "token" } };
     writeAt(home, "em-settings.json", JSON.stringify(settings));
     writeAt(path.join(home, "agent"), "mcp.json", JSON.stringify({
-      mcpServers: { custom: { type: "stdio", command: "test", env: { VISION_API_KEY: "" } } },
+      mcpServers: { custom: { type: "stdio", command: "test", env: { VISION_API_KEY: "", ENV_ONLY: "masked-fixture" } } },
     }));
     const mcp = await loadService();
     const required = mcp.getMcpRequiredKeys();
     expect(required["easymint-vision"]).toBeUndefined();
-    expect(required.custom).toMatchObject({ VISION_API_KEY: "已配置" });
+    expect(required.custom).toMatchObject({ VISION_API_KEY: "已配置", ENV_ONLY: "masked-fixture".length });
+    expect(JSON.stringify(required)).not.toContain("masked-fixture");
     expect(required["easymint-web-fetch"]).toEqual({ TAVILY_API_KEY: "已配置" });
 
     const { apiKeysFromDisk, applyApiKeysToDisk } = await import("./em-settings-schema");

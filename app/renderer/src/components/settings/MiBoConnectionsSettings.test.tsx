@@ -229,11 +229,11 @@ it("reauthorizes an errored WeChat row only after confirming it is stopped", asy
 });
 
 it("never prefills a secret, never offers a sender list and keeps other drafts separate", async () => {
-  read.mockResolvedValueOnce(snapshot({ ...legacy, values: { appId: "123", appSecret: "never-render" } }, weixin));
+  read.mockResolvedValueOnce(snapshot({ ...legacy, secretLengths: {appSecret:12}, values: { appId: "123", appSecret: "never-render" } }, weixin));
   await render(); await open("feishu");
   expect(password().value).toBe("");
   expect(container.innerHTML).not.toContain("never-render");
-  expect(password().placeholder).toBe("••••••••");
+  expect(password().placeholder).toBe("•".repeat(12));
   expect(password().parentElement!.querySelector("button")).toBeNull();
   expect(container.querySelector<HTMLInputElement>('input[id$="-appId"]')!.value).toBe("123");
   expect(senders()).toBeNull();

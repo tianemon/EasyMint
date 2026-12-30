@@ -2,7 +2,7 @@ import {ProjectPluginSettings} from "../project-plugins/Settings";
 import {label as pluginLabel,modeLabel} from "../project-plugins/use-project-plugins";
 import {Select} from "../Select";
 import {ChevronRight} from "lucide-react";
-import { SecretInput } from "./SecretInput";
+import { KeyStorageHelp, SecretInput } from "./SecretInput";
 import {Toggle} from "../ui/Toggle";
 import { appMessage } from "../../lib/i18n";
 import { formatDate, formatRelativeTimestamp } from "../../lib/locale-format";
@@ -800,7 +800,7 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
   useUiLocale();
   const [servers, setServers] = useState<{ name: string; type: string; command?: string; args?: string[]; url?: string; enabled: boolean; scope: "user" | "project" | "project-compat"; writable: boolean; pendingApproval?: boolean }[]>([]);
   const [projectPath, setProjectPath] = useState<string>("");
-  const [requiredKeys, setRequiredKeys] = useState<Record<string, Record<string, string>>>({});
+  const [requiredKeys, setRequiredKeys] = useState<Record<string, Record<string, string | number>>>({});
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [keySaveErrors, setKeySaveErrors] = useState<Record<string, boolean>>({});
   const [loadError, setLoadError] = useState("");
@@ -933,13 +933,17 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
 
   const typeLabel = (t: string) => t === "stdio" ? uiText("ui.PluginsTab.localProcess") : t === "http" ? "HTTP" : "SSE";
 
-  // requiredKeys contains status labels, never secret values. Only the settings
+  // requiredKeys contains status labels or environment value lengths, never secret values. Only the settings
   // key pool is editable here; env values from mcp.json remain in that config.
-  const allKeys = new Map<string, { value: string; configured: boolean }>();
+  const allKeys = new Map<string, { value: string; configured: boolean; length?: number | null }>();
   for (const keyMap of Object.values(requiredKeys)) {
     for (const [k, status] of Object.entries(keyMap)) {
       const current = allKeys.get(k);
-      allKeys.set(k, { value: apiKeys[k] ?? "", configured: current?.configured === true || status === MCP_KEY_CONFIGURED });
+      // One variable may be defined differently by multiple MCP servers.
+      let length = current?.length;
+      if (typeof status === "number") length = length === undefined || length === status ? status : null;
+      allKeys.set(k, { value: apiKeys[k] ?? "", length,
+        configured: current?.configured === true || typeof status === "number" || status === MCP_KEY_CONFIGURED });
     }
   }
 
@@ -953,10 +957,10 @@ function McpTab({ projectPath: projectPathProp }: { projectPath?: string }): JSX
           <p className="text-[length:var(--text-11)] text-text-secondary mb-3">
             {uiText("ui.PluginsTab.thirdPartyServiceKeysSuppliedAsEnvironment")}</p>
           <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 space-y-2">
-            {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").map(([key, { value, configured }]) => (
+            {Array.from(allKeys.entries()).filter(([k]) => k !== "TAVILY_API_KEY").map(([key, { value, configured, length }]) => (
               <div key={key}>
-                <label className="text-xs text-text-secondary block mb-1">{key}</label>
-                <SecretInput configured={configured} aria-label={key}
+                <div className="flex flex-wrap items-center gap-1 text-xs text-text-secondary mb-1">{key}<KeyStorageHelp name={key} /></div>
+                <SecretInput configured={configured} savedLength={length ?? undefined} aria-label={key}
                     className="em-input w-full px-2 py-1.5 pr-7 text-text-primary text-xs"
                     defaultValue={value}
                     placeholder={uiText("ui.PluginsTab.notSet")}

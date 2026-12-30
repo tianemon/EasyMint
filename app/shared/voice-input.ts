@@ -9,6 +9,7 @@ export type VoiceHoldShortcut = "press" | "release" | "cancel";
 export interface VoiceInputApi {
   revealKey?(): Promise<string | undefined>;
   configured(): Promise<boolean>;
+  keyLength?(): Promise<number>;
   canReuseDeepSeekKey(): Promise<boolean>;
   useDeepSeekKey(): Promise<boolean>;
   saveKey(key: string): Promise<boolean>;

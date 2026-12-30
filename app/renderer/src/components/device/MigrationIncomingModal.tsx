@@ -128,7 +128,7 @@ export function MigrationIncomingModal({ incoming, onClose, onAccept, onReject }
 
         <div className="px-6 py-3 space-y-3">
           {/* 迁移内容摘要 */}
-          <div className="bg-surface rounded-[var(--radius-lg)] border border-border px-4 py-3 space-y-1.5">
+          <div className="rounded-[var(--radius-lg)] em-inset px-4 py-3 space-y-1.5">
             <div className="flex items-center gap-2 text-sm">
               <span className="text-text-primary font-medium">{incoming.projectName}</span>
               <span className="text-[length:var(--text-2xs)] px-1.5 py-0.5 rounded-[var(--radius-lg)] bg-accent-soft text-accent">{uiText("ui.MigrationIncomingModal.from")}{incoming.fromName}</span>
@@ -151,7 +151,7 @@ export function MigrationIncomingModal({ incoming, onClose, onAccept, onReject }
               />
               <button
                 type="button"
-                className="px-3 py-1.5 rounded-[var(--radius-lg)] border border-border text-xs text-text-secondary hover:bg-surface-hover transition-colors shrink-0 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-[var(--radius-lg)] bg-[var(--field-idle)] text-xs text-text-secondary hover:bg-surface-hover transition-colors shrink-0 disabled:opacity-50"
                 disabled={browsing}
                 onClick={handleBrowse}
               >
@@ -202,7 +202,7 @@ export function MigrationIncomingModal({ incoming, onClose, onAccept, onReject }
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-border shrink-0">
+        <div className="flex items-center justify-end gap-2 px-6 py-4 shrink-0">
           <button
             className="px-4 py-1.5 rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors text-sm"
             onClick={() => void onReject(incoming.transferId)}

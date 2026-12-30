@@ -302,7 +302,7 @@ export function projectBindings(
       exposure: "model-only",
       executionMode: "sequential",
       description:
-        "在项目聊天展示或更新交互卡片。root 是 {type,props?,children?,bind?}。例如 core/changes@1 供用户选择变更文件。更新时同时传 uiId 和 expectedRevision，相同字段沿用兼容的输入。返回卡片 ID、修订号和保存状态，不代表用户已提交。",
+        "在项目聊天展示或更新交互卡片，已配对的手机和移动网页可在同一会话查看和提交。root 是 {type,props?,children?,bind?}。例如 core/changes@1 供用户选择变更文件。更新时同时传 uiId 和 expectedRevision，相同字段沿用兼容的输入。返回卡片 ID、修订号和保存状态，不代表用户已提交。",
       parameters: schema(
         {
           target: { type: "string", enum: ["desktop"] },

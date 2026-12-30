@@ -21,12 +21,15 @@ const record = {
 const columns = { ...strings, description: "CSV 明细列，按给定顺序。可选 date、kind、currency、amount、category、note、account、toAccount、tags、id、revision、voided、originalId、refs。" };
 const metrics = { ...strings, description: "非 CSV 汇总指标，可选 net、income、balance、expense、refund、transfer、count。" };
 const groups = { ...strings, description: "非 CSV 分组维度，可选 category、month、date、account、kind、tag。" };
-const target = { id: string, revision: integer };
+const target = {
+  id: { ...string, description: "目标流水的 id" },
+  revision: { ...integer, description: "对应流水的版本号，账单引用中的 v 后数字。版本冲突表示记录已有变更。" },
+};
 const filters = {
   from: string,
   until: string,
-  ids: { type: "array", items: string },
-  status: { type: "string", enum: ["active", "void", "all"] },
+  ids: { ...strings, description: "限定流水 ID。用户从账单选中一笔或多笔时，传所选记录的 id 数组，其他筛选同时生效。" },
+  status: { type: "string", enum: ["active", "void", "all"], description: "默认 active。已作废用 void，核对状态变化用 all。" },
   currency: string,
   kind: string,
   tag: string,
@@ -127,7 +130,7 @@ const descriptions: Record<Action, string> = {
   update: "批量修改流水并返回新旧记录。patch省略保留，null清空可选文字，[]清空列表。版本不符整批拒绝。",
   void: "作废流水，保留历史，退出统计。",
   restore: "恢复作废流水并计入统计。",
-  query: "流水及版本，默认完整倒序，history含修订。cursor为偏移，next供续读。",
+  query: "查询已有账单的流水及当前版本，默认完整倒序，history含修订。cursor为偏移，next供续读。",
   summary: "分币种汇总和对比。net为扣退款后支出，balance为结余，转账单列。标签可重叠。",
   template: "管理报表模板。list列出配置；save用name、settings和revision(新建0)；delete按名称和版本删除。",
   export:

@@ -87,6 +87,7 @@ exports.default = async function (context) {
   const arch = typeof context.arch === "string" ? context.arch : require("electron-builder").Arch[context.arch];
   const macResources = path.join(appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources");
   const resources = context.electronPlatformName === "darwin" ? macResources : path.join(appOutDir, "resources");
+  if(context.electronPlatformName==="darwin")require("./prepare-easytier.cjs").prepareEasyTier(arch,resources);
   verifyPackagedVersions(resources, context.packager.appInfo.version);
   // Native CI runs the candidate executable itself. Cross-packaging can still
   // exercise the same packaged JS with the build host's matching Electron.

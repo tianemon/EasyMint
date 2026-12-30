@@ -110,16 +110,26 @@ async function ready() {
     await wait(".session-item").then((b) => b.click());
     await wait(".msg-bubble-user");
   }
-  if (["setup", "connected", "dispatch", "notes", "journal", "ledger", "library","plugins"].includes(scene))
+  if (["setup", "connected", "dispatch", "notes", "journal", "ledger", "library","reminders","plugins"].includes(scene))
     controller.fire("mintBot.onWorkspaceView", true);
-  if (["notes", "journal", "ledger", "library", "plugins"].includes(scene)) {
+  if (["notes", "journal", "ledger", "library", "reminders", "plugins"].includes(scene)) {
     // The host identity replaces the temporary toolbar. Wait for its live
     // snapshot before clicking, otherwise the open popover is lost on mount.
     await wait(".mibo-embedded-slot:not([hidden]) .mintbot-header button[aria-label='任务']:enabled");
   }
+  if(scene==="designlibrary"){
+    (await wait(".sb-foot button[aria-label='工具箱']")).click();
+    (await wait("[data-design-library]")).click();
+    await wait(".dl-library");
+  }
+  if(scene==="reminders"){
+    (await wait(".mintbot-header button[aria-label='更多']")).click();
+    (await wait(".mibo-more-grid [data-schedules]")).click();
+    await wait(".pp-plans");
+  }
   if(scene==="plugins"){
     (await wait(".mintbot-header button[aria-label='更多']")).click();
-    (await wait(".mibo-more-grid .mibo-feature-tile:nth-child(5)")).click();
+    (await wait(".mibo-more-grid .mibo-feature-tile:nth-child(6)")).click();
     await wait("dialog.mibo-plugin-surface iframe");
   }
   if (["notes","journal","ledger","library"].includes(scene)) {

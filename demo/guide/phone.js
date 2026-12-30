@@ -19,7 +19,7 @@ export const phoneSteps = [
   [
     "second",
     "再接入 MiBo",
-    "在电脑的 MiBo 设置里打开「设备与权限 → 手机扫码连接」。回到手机的 MiBo 标签，点「扫 MiBo 码」。",
+    "在电脑的 MiBo 设置里打开「主机与设备 → 手机扫码连接」。回到手机的 MiBo 标签，点「扫 MiBo 码」。",
   ],
   [
     "waiting",

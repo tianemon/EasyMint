@@ -1,9 +1,9 @@
 .em-toggle {
-  background: var(--color-surface-hover);
+  background: var(--switch-track-off);
   transition: background-color 160ms ease;
 }
 .em-toggle[aria-checked="true"] {
-  background: var(--color-accent);
+  background: var(--color-text-primary);
 }
 .em-toggle-thumb {
   position: absolute;
@@ -12,7 +12,7 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--color-surface-elevated);
+  background: var(--switch-thumb);
   transition: transform 160ms ease;
 }
 .em-toggle[aria-checked="true"] > .em-toggle-thumb {
@@ -20,12 +20,6 @@
 }
 .em-toggle:dir(rtl)[aria-checked="true"] > .em-toggle-thumb {
   transform: translateX(-16px);
-}
-:root:not([data-theme="dark"]) .em-toggle[aria-checked="false"] {
-  background: #8a8a8a;
-}
-:root:not([data-theme="dark"]) .em-toggle[aria-checked="false"] > .em-toggle-thumb {
-  background: #fff;
 }
 @media (prefers-reduced-motion: reduce) {
   .em-toggle,

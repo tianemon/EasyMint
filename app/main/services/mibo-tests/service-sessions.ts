@@ -69,6 +69,22 @@ export function registerSessions({ fixture, call, sendMessage, taskFile, botInpu
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it.each(["steer","followUp"] as const)("dispatches the model-selected %s independently of reporting",async mode=>{
+    const projectId="target-device-project", sessionId=randomUUID();
+    const send=vi.fn(async(input:{operationId:string})=>({projectId,sessionId,taskId:input.operationId,execution:1,state:"submitted" as const,title:"校验"}));
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    await startHost({projectHistory:{read:vi.fn()},projectSessions:{create:vi.fn(),send}});
+    fixture.create.mockImplementation(async({customTools}:{customTools:ToolDefinition[]})=>({session:{messages:[],prompt:async()=>{
+      const tool=customTools.find(t=>t.name==="send_to_project_session")!;
+      await tool.execute("send",{projectId,sessionId,mode,instruction:"  保留原稿  ",delivery:"quiet"},undefined,undefined,{} as never);
+    }}}));
+    await call("send",{text:mode==="steer"?"现在告诉它保留原稿":"做完这步再提醒它保留原稿"});
+    await vi.waitFor(()=>expect(send).toHaveBeenCalledOnce());
+    const sent=send.mock.calls[0][0] as {mode?:string};
+    expect(sent.mode??"followUp").toBe(mode);
+    expect(sent).toMatchObject({projectId,sessionId,instruction:"  保留原稿  ",muted:true});
+  });
+
   it("serializes messages to one ordinary session and cancels a queued submission without stopping its current work", async () => {
     let release!:()=>void;
     const wait=new Promise<void>(resolve=>{release=resolve;});

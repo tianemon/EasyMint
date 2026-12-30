@@ -155,6 +155,7 @@ interface CachedCommandResult {
 export type RemoteCommandHandler = (
   deviceId: string,
   command: RemoteCommandEnvelope,
+  signal?: AbortSignal,
 ) => Promise<unknown>;
 
 function timingSafeEqualBase64(actual: string, expected: string): boolean {
@@ -194,6 +195,7 @@ const FORWARDED_APP_EVENTS = new Set([
   "agent:delegation-progress",
   "session:list-changed",
   "session:running-changed",
+  "session:card-changed",
   "project:open-windows-changed",
 ]);
 
@@ -812,11 +814,24 @@ export class RemoteTerminalService extends EventEmitter {
     if (subscriptionVersion !== undefined) this.subscriptionVersions.set(connection.deviceId, subscriptionVersion);
     // Account usage is re-authorized on every read, especially after a provider/account switch.
     // The provider service already caches by credential; never keep it in the command replay cache.
-    const cacheCommand = !["session.list", "account.usage", "prompt.optimize", "prompt.optimize.cancel"].includes(command.payload.command);
+    // Cache only the acknowledgement of a card submission. Card bodies and
+    // plugin results must be re-authorized on every read.
+    const cardCommand = command.payload.command === "session.card";
+    const cacheCommand = cardCommand ? (command.payload.data as {action?:unknown} | null)?.action === "submit"
+      : !["session.list", "account.usage", "prompt.optimize", "prompt.optimize.cancel"].includes(command.payload.command);
     let cached = cacheCommand ? this.commandResults.get(cacheKey) : undefined;
     if (!cached) {
       try {
-        const handled = await this.commandHandler(connection.deviceId, command);
+        const controller = cardCommand ? new AbortController() : undefined;
+        const stop = () => controller?.abort();
+        let handled: unknown;
+        if (controller) connection.socket.once("close", stop);
+        try {
+          handled = controller ? await this.commandHandler(connection.deviceId, command, controller.signal)
+            : await this.commandHandler(connection.deviceId, command);
+        } finally {
+          if (controller) connection.socket.off("close", stop);
+        }
         // 快照生成与订阅正式生效之间的帧从应用事件环形缓冲补齐；之后的新帧走实时订阅。
         const data = command.payload.command === "session.snapshot" && command.sessionId
           ? this.catchUpSnapshot(handled, command.sessionId)

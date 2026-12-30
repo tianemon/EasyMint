@@ -1,3 +1,4 @@
+import { appEventBus } from "../app-event-bus";
 import { projectLines, testKit } from "./builtins";
 import path from "node:path";
 import { existsSync } from "node:fs";
@@ -103,7 +104,10 @@ export class ProjectPlugins {
       guard();
     };
     this.packages = new PackageRuntime(base, () => this.notify(), [], builtins, "easymint.project", root);
-    this.cards = new CardStore(base, this.packages, (id) => this.notify(id));
+    this.cards = new CardStore(base, this.packages, (id, sessionId) => {
+      this.notify(id);
+      appEventBus.publish("session:card-changed", { sessionId, uiId: id });
+    });
   }
   notify(uiId?: string) {
     for (const fn of listeners) fn(this.root, uiId);

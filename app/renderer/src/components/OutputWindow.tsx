@@ -132,7 +132,7 @@ export function OutputWindow({ command, running, content, logPath, truncated, on
           onWheel={handleUserInput}
           onTouchStart={handleUserInput}
           onMouseDown={handleUserInput}
-          className="shell-output flex-1 min-h-0 overflow-y-auto px-4 py-3 bg-[var(--color-sidebar)]/40 font-mono text-[length:var(--text-caption)] leading-relaxed"
+          className="shell-output flex-1 min-h-0 overflow-y-auto px-4 py-3 em-inset font-mono text-[length:var(--text-caption)] leading-relaxed"
         >
           {truncated && (
             <div className="text-[length:var(--text-code)] text-warning mb-2 break-all">

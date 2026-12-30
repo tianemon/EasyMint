@@ -1,6 +1,6 @@
 import {IMAGE_PRESETS,isImageProvider} from "@shared/image-providers";
 import { codexContextWindows } from "@shared/codex-context";
-import { SecretInput } from "./SecretInput";
+import { KeyStorageHelp, keyLengthOf, SecretInput } from "./SecretInput";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
 import { ProviderUsagePreview } from "./ProviderUsagePreview";
 import { uiText, useUiLocale, appText } from "../../lib/i18n";
@@ -378,10 +378,11 @@ export const ProviderForm = forwardRef<ProviderFormHandle, ProviderFormProps>(
       ) : (
         /* API Key */
         <div>
-          <div className="flex justify-between items-center text-xs text-text-secondary mb-1.5">API Key
+          <div className="flex flex-wrap items-center gap-1 text-xs text-text-secondary mb-1.5">API Key
+            <KeyStorageHelp host={!!loadCatalog} name="API Key" />
             {!isCustom && isImageProvider(presetId) && IMAGE_PRESETS[presetId].key && <a href={IMAGE_PRESETS[presetId].key} target="_blank" rel="noreferrer" className="text-accent hover:underline">{uiText("pi.getImageKey")}</a>}
           </div>
-          <SecretInput key={presetId} className="em-input em-input-compact w-full h-8 px-2.5 text-text-primary text-xs transition-colors"
+          <SecretInput key={presetId} savedLength={keyLengthOf(initial)} className="em-input em-input-compact w-full h-8 px-2.5 text-text-primary text-xs transition-colors"
             configured={!!(loadCatalog && initial && "keyConfigured" in initial && initial.keyConfigured)}
             placeholder={preset?.keyPlaceholder || "sk-..."} value={apiKey}
             onChange={(e) => setApiKey(e.target.value)} />

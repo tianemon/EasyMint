@@ -23,7 +23,7 @@ export function localPages(scope: string): LocalPages {
       if (((await table.get("header"))?.version ?? 0) !== state.version - 1) return false;
       await Promise.all([
         table.put(extractHeader(state), "header"),
-        ...touched.map((id) => table.put(state.copies[id], "row:" + id)),
+        ...touched.map((id) => state.copies[id] ? table.put(state.copies[id], "row:" + id) : table.delete("row:" + id)),
       ]);
       await transaction.done;
       return true;

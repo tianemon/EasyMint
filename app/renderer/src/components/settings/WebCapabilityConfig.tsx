@@ -1,7 +1,7 @@
-import { SecretInput } from "./SecretInput";
+import { KeyStorageHelp, SecretInput } from "./SecretInput";
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
+  WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS, WEB_KEY_URLS,
   type WebAccessChange, type WebAccessProvider, type WebAccessSettings,
 } from "@shared/web-access";
 import { uiText, useUiLocale } from "../../lib/i18n";
@@ -14,9 +14,9 @@ const KEY_PLACEHOLDERS: Record<WebAccessProvider, string> = {
   deepseek: "sk-...", tavily: "tvly-...", baidu: "API Key", doubao: "API Key",
 };
 const SEARCH_HELP: Partial<Record<WebAccessProvider, { url: string; quota: string }>> = {
-  tavily: { url: "https://app.tavily.com/home", quota: "ui.WebCapabilityConfig.tavilyQuota" },
-  baidu: { url: "https://console.bce.baidu.com/qianfan/ais/console/apiKey", quota: "ui.WebCapabilityConfig.baiduQuota" },
-  doubao: { url: "https://console.volcengine.com/search-infinity/api-key", quota: "ui.WebCapabilityConfig.doubaoQuota" },
+  tavily: { url: WEB_KEY_URLS.tavily, quota: "ui.WebCapabilityConfig.tavilyQuota" },
+  baidu: { url: WEB_KEY_URLS.baidu, quota: "ui.WebCapabilityConfig.baiduQuota" },
+  doubao: { url: WEB_KEY_URLS.doubao, quota: "ui.WebCapabilityConfig.doubaoQuota" },
 };
 
 export function shouldPersistWebKey(raw: string, loaded: boolean, persisted: string): boolean {
@@ -147,12 +147,13 @@ export function WebCapabilityConfig(): JSX.Element {
                   />
                   {label}
                 </label>
-                {help && <SettingsHelp label={uiText("ui.WebCapabilityConfig.providerHelp", { provider: label })}>
+                {help ? <SettingsHelp label={uiText("ui.WebCapabilityConfig.providerHelp", { provider: label })}>
+                  <p>{uiText("credentials.local")}</p>
                   <p>{uiText(help.quota)}</p>
                   <a href={help.url} target="_blank" rel="noreferrer" className="text-accent hover:underline">
                     {uiText("ui.WebCapabilityConfig.manageProviderKey", { provider: label })}
                   </a>
-                </SettingsHelp>}
+                </SettingsHelp> : <KeyStorageHelp name={label+" API Key"} />}
               </div>
               <div className="flex items-center gap-2">
                 <SecretInput containerClass="flex-1"

@@ -193,6 +193,10 @@ const documentSchema: z.ZodType<PaperDoc> = z
       .object({
         ...common,
         kind: z.literal("note"),
+        stationery: z.union([
+          z.enum(["dots", "grid", "ruled"]),
+          asset.refine(a => /^image\/(png|jpeg|gif|webp|avif)$/i.test(a.mime)),
+        ]).optional(),
         folder: id.optional(),
         // Accepted only for round-tripping offline edits from older clients. No access semantics.
         personal: z.boolean().optional(),
@@ -278,6 +282,11 @@ export const submission = z
   })
   .strict();
 const requestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("schedule-list") }),
+  z.object({ action: z.literal("schedule-reminder"), op:id, text:z.string().trim().min(1), timing, generation:z.string().min(1) }),
+  z.object({ action: z.literal("schedule-state"), id, rev:natural.positive(), change:z.enum(["pause","resume","end"]), generation:z.string().min(1) }),
+  z.object({ action: z.literal("empty-trash"), section: z.enum(["notes","journal"]),
+    entries: z.array(z.strictObject({id, rev: natural.positive()})).min(1) }),
   z.object({action:z.literal("library"),input:z.record(z.string(),z.unknown())}),
   z.object({action:z.literal("ledger"),method:z.enum(["query","add","update","void","restore","summary"]),input:z.record(z.string(),z.unknown()),op:z.uuid()}),
   z.object({ action: z.literal("hello") }),

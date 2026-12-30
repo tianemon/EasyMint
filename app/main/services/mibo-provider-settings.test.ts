@@ -17,12 +17,12 @@ it("shows stored model Key presence without returning secrets, and preserves unc
   const profile = { profile: () => ({}), updateProfile: vi.fn() } as unknown as Parameters<typeof miBoProviderSettings>[1];
   const settings = miBoProviderSettings({} as Store, profile);
   const before = await settings.read();
-  expect(before.configs.a).toMatchObject({ apiKey: "", keyConfigured: true });
+  expect(before.configs.a).toMatchObject({ apiKey: "", keyConfigured: true, keyLength: "old-key".length });
   expect(JSON.stringify(before)).not.toMatch(/old-key|unmodified-key/);
   const saved = await settings.save({ ...before, configs: { ...before.configs, a: { ...before.configs.a, apiKey: "new-key" } } });
   expect(data.configs.a).toEqual({ ...configs.a, apiKey: "new-key" });
   expect(data.configs.b).toEqual(configs.b);
   expect(data.current).toBe("b");
-  expect(saved.configs.a).toMatchObject({ apiKey: "", keyConfigured: true });
+  expect(saved.configs.a).toMatchObject({ apiKey: "", keyConfigured: true, keyLength: "new-key".length });
   expect(JSON.stringify(saved)).not.toMatch(/new-key|unmodified-key/);
 });

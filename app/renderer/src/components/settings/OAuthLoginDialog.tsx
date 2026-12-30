@@ -55,7 +55,7 @@ export function callbackBlockedHint(code: string): string {
  */
 export function CallbackBlockedNotice({ port, code }: { port: number; code: string }): JSX.Element {
   return (
-    <div className="mt-3 bg-surface-alt rounded-[var(--radius-lg)] p-3">
+    <div className="mt-3 em-inset rounded-[var(--radius-lg)] p-3">
       <p className="text-xs text-text-primary">
         {uiText("ui.OAuthLoginDialog.callbackPortUnavailable", { v0: String(port) })}
       </p>
@@ -378,7 +378,7 @@ export function OAuthLoginDialog({ providerId, providerLabel, onClose }: OAuthLo
           )}
 
           {phase.kind === "browser" && (
-            <div className="bg-surface-alt rounded-[var(--radius-lg)] p-3">
+            <div className="em-inset rounded-[var(--radius-lg)] p-3">
               <p className="text-xs text-text-primary">{uiText("ui.OAuthLoginDialog.authorizationPageOpenedInYourBrowser")}</p>
               <p className="text-[length:var(--text-2xs)] text-text-secondary mt-1">{uiText("ui.OAuthLoginDialog.selectReopenOrCopyTheLinkIf")}</p>
               <div className="flex gap-2 mt-2">
@@ -391,7 +391,7 @@ export function OAuthLoginDialog({ providerId, providerLabel, onClose }: OAuthLo
           )}
 
           {phase.kind === "device" && (
-            <div className="bg-surface-alt rounded-[var(--radius-lg)] p-3">
+            <div className="em-inset rounded-[var(--radius-lg)] p-3">
               <p className="text-xs text-text-primary">{uiText("ui.OAuthLoginDialog.openTheAuthorizationPageAndEnterThe")}</p>
               <div className="mt-2 font-mono text-lg tracking-[0.2em] text-text-primary select-all">{phase.userCode}</div>
               <div className="flex items-center gap-2 mt-2">

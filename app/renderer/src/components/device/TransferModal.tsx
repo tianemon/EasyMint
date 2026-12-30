@@ -202,14 +202,14 @@ export function TransferModal({ open, deviceId, deviceName, onClose, onSent: _on
                 placeholder={uiText("ui.TransferModal.orEnterOrSelectAProjectDirectory")}
                 className="em-input flex-1 px-2.5 py-1.5 text-xs text-text-primary"
               />
-              <button type="button" className="px-3 py-1.5 rounded-[var(--radius-lg)] border border-border text-xs text-text-secondary hover:bg-surface-hover transition-colors shrink-0" onClick={() => void browseProject()}>
+              <button type="button" className="px-3 py-1.5 rounded-[var(--radius-lg)] bg-[var(--field-idle)] text-xs text-text-secondary hover:bg-surface-hover transition-colors shrink-0" onClick={() => void browseProject()}>
                 {uiText("ui.AgentTemplateSettings.browse")}</button>
             </div>
           </div>
 
           {/* 扫描状态(选择项目后自动扫描,防抖 300ms) */}
           {projectPath && !scanResult && (
-            <div className="w-full px-3 py-2 rounded-[var(--radius-lg)] border border-border text-xs text-text-secondary text-center">
+            <div className="w-full px-3 py-2 rounded-[var(--radius-lg)] bg-[var(--field-idle)] text-xs text-text-secondary text-center">
               {scanning ? uiText("ui.DevicePanel.scanning") : uiText("ui.TransferModal.scanning")}
             </div>
           )}
@@ -237,10 +237,10 @@ export function TransferModal({ open, deviceId, deviceName, onClose, onSent: _on
                   <span className="text-[length:var(--text-2xs)] text-text-muted">{uiText("ui.TransferModal.selected2")}{selectedSessions.length}/{scanResult.sessions.length} {uiText("ui.TransferModal.mainSessionsOnlyNoSubsessions")}</span>
                 </div>
                 {scanResult.sessions.length === 0 ? (
-                  <div className="bg-surface rounded-[var(--radius-lg)] border border-border px-3 py-2.5 text-[length:var(--text-11)] text-text-muted">
+                  <div className="rounded-[var(--radius-lg)] em-inset px-3 py-2.5 text-[length:var(--text-11)] text-text-muted">
                     {uiText("ui.TransferModal.noSessionsInThisProject")}</div>
                 ) : (
-                  <div className="bg-surface rounded-[var(--radius-lg)] border border-border max-h-32 overflow-y-auto py-1">
+                  <div className="rounded-[var(--radius-lg)] em-inset max-h-32 overflow-y-auto py-1">
                     {scanResult.sessions.map((s) => (
                       <div
                         key={s.file}
@@ -291,7 +291,7 @@ export function TransferModal({ open, deviceId, deviceName, onClose, onSent: _on
           {error && <div className="text-[length:var(--text-11)] text-danger">{appText(error)}</div>}
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-border shrink-0">
+        <div className="flex items-center justify-end gap-2 px-6 py-4 shrink-0">
           <button className="px-4 py-1.5 rounded-[var(--radius-lg)] text-text-secondary hover:bg-surface-hover transition-colors text-sm" onClick={onClose} disabled={transferring}>
             {uiText("common.cancel")}</button>
           <button

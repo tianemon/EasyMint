@@ -122,6 +122,7 @@ export const miBoDeviceSettingsAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("select-host"), instanceId: z.uuid().nullable() }).strict(),
   z.object({ action: z.literal("ssh-config"), request: easyMintSshAction }).strict(),
   z.object({ action: z.literal("set-paused"), paused: z.boolean() }).strict(),
+  z.object({action:z.literal("set-remote-access"), instanceId:z.uuid(), enabled:z.boolean(), host:z.ipv4().optional()}).strict(),
   z.object({ action: z.literal("set-lan"), host: z.ipv4().nullable() }).strict(),
   z.object({ action: z.literal("pair"), information: z.string().trim().min(1).max(20000) }).strict(),
   z.object({ action: z.literal("invite") }).strict(),
@@ -130,10 +131,12 @@ export const miBoDeviceSettingsAction = z.discriminatedUnion("action", [
 ]);
 export type MiBoDeviceSettingsAction = z.input<typeof miBoDeviceSettingsAction>;
 export type MiBoSavedHost = {instanceId:string;address:string;sshId?:string};
+export type MiBoRemoteAccess = {enabled:boolean; pendingDevices?:string[]; state:"off"|"waiting"|"connecting"|"ready"|"active"|"unavailable"};
 export type MiBoDeviceSettingsResult = { status: "done" | "declined" | "accepted" | "unconfirmed" | "updated-reporting-unconfirmed"; expiresAt?: number }
   | { ssh: EasyMintSshResult }
   | {
     connection: MiBoLinkStatus; hostUpdate?: MiBoHostUpdate; canInvite: boolean; lan?: { host?: string; addresses: string[] };
+    remoteAccess?: MiBoRemoteAccess;
     savedHosts?: MiBoSavedHost[];
     canRestartGuard?: true;
     localProjects?: { instanceId: string; deviceId: string; enabled: boolean; commandsEnabled?: boolean; filesEnabled?: boolean; fileFolders?:string[]; writeDocuments?: boolean };

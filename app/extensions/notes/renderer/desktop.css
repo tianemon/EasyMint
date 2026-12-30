@@ -140,10 +140,6 @@
     }
     & .pp-notes[data-open="false"] .pp-list > .pp-search { grid-area: 2 / 1 / 3 / -1; }
     & .pp-notes[data-open="false"] .pp-list > .note-tags { grid-area: 3 / 1 / 4 / -1; }
-    & .pp-notes[data-open="false"] .note-tags + .pp-row {
-      grid-area: 4 / 1 / 5 / -1;
-      padding-inline: var(--page-inset);
-    }
     & .pp-notes[data-open="false"] .note-items {
       display: grid;
       grid-area: 5 / 1 / 6 / -1;
@@ -212,6 +208,11 @@
     background-color: var(--pp-soft);
   }
   .pp-root[data-mobile="false"][data-section="notes"]:is([data-look="mono"], [data-look="classic"])[data-dark="false"] .pp-notes[data-open="true"] .pp-list :is(.pp-search, .life-mibo:not(:hover, :focus-visible)) {
-    background-color: var(--pp-paper);
+    background-color: var(--surface-inset);
   }
+}
+
+/* While editing, the single return control sits on the writing surface. */
+.mintbot-window:has(.pp-notes[data-open="true"]) .mintbot-paper-navigation {
+  visibility: hidden;
 }

@@ -33,3 +33,35 @@ it.each([[1366,768,1210,665],[1920,1080,1770,970],[1920,1080,110,900],[1024,768,
     expect(Math.max(...points.map(p=>Math.hypot(p.x,p.y)))).toBeGreaterThan(h*.60);
     expect(points.every(p=>p.x+x>=1&&p.x+x<w&&p.y+y>=1&&p.y+y<h)).toBe(true);
   });
+
+it("keeps the hammer loaded during a hold and resolves each contact with the same easing as the pose",()=>{
+  for(const easing of ["smooth","linear","ease_in","ease_out"] as const){
+    const plan={steps:[{action:"hammer_crack" as const,durationMs:120,holdMs:200,delayMs:41,repeat:3,easing}]};
+    const score=new PetScore(plan),beats=screenPetBeats(plan);
+    expect(beats).toHaveLength(3);
+    expect(score.sample(161).hammer).toBeCloseTo(.385,5);
+    for(const [i,b]of beats.entries()){
+      expect(b.at).toBeGreaterThan(241+320*i);
+      expect(score.sample(b.at).hammer).toBeCloseTo(.53,5);
+      expect(score.sample(b.at-.1).hammer).toBeLessThan(.53);
+    }
+  }
+  expect(screenPetBeats({steps:[{action:"hammer_crack",intensity:0}]})).toEqual([]);
+});
+
+it("branches from fixed endpoints, stays inside the pane and changes the stress pattern for a second strike",async()=>{
+  const {fracturePattern}=await import("./fracture");
+  const make=(seed:number)=>fracturePattern(1240,836,{x:1109,y:707},seed,11);
+  expect(make(51)).toEqual(make(51));
+  expect(make(80).edges).not.toEqual(make(51).edges);
+  for(let seed=1;seed<17;seed++){
+    const x=seed%2?997:3,y=seed%3?749:3;
+    const {edges,flakes}=fracturePattern(1000,750,{x,y},seed);
+    const pts=[...edges,...flakes].flatMap(s=>s.points);
+    expect(pts.every(p=>p.x+x>0&&p.x+x<1000&&p.y+y>0&&p.y+y<750)).toBe(true);
+    expect(edges.every((e,i)=>e.time>=(edges[i-1]?.time??0))).toBe(true);
+    expect(edges.at(-1)!.time).toBeGreaterThan(45);
+    expect(edges.at(-1)!.time).toBeLessThan(320);
+    expect(edges.length).toBeLessThan(2000);
+  }
+});

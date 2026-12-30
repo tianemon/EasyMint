@@ -1,3 +1,4 @@
+import { useRowMenu } from "../../../renderer/src/components/paper/RowMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePageMotion } from "../../../renderer/src/components/paper/motion";
 import {
@@ -7,6 +8,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Circle,
+  CircleCheck,
   Clapperboard,
   Coffee,
   House,
@@ -19,11 +22,11 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { Btn, Dialog, uid, usePaper } from "../../../renderer/src/components/paper/common";
+import { Btn, Dialog, uid, useBack, usePaper } from "../../../renderer/src/components/paper/common";
 import { LifeHeader, LifeDock } from "../../../renderer/src/components/paper/Life";
 import { kinds, summary, type Entry, type Row } from "../model";
-import { categoryTint, LedgerSummary, Monthly, Spending } from "./Report";
-import { dayLabel, shift, localDay, money, monthLabel, monthReports, unit } from "./month";
+import { categoryTint, type ReportChart, LedgerSummary, Monthly, Spending } from "./Report";
+import { ledgerDraft, dayLabel, shift, localDay, money, monthLabel, monthReports, unit } from "./month";
 import { monthlyImage } from "./share";
 import "./ledger.css";
 
@@ -47,7 +50,9 @@ function rowIcon(row: Row) {
 type Totals = ReturnType<typeof summary>;
 type Draft = { entry: Entry; old?: Row };
 export function Ledger() {
-  const { port, view, words: w, appearance, saveFile, showError } = usePaper();
+  const rowMenu = useRowMenu();
+  const { port, view, words: w, saveFile, showError, onChat } = usePaper();
+  const [chart, chooseChart] = useState<ReportChart>("bars");
   const copy = w.ledger;
   const labels = {
     expense: copy.expense,
@@ -67,6 +72,12 @@ export function Ledger() {
   const [category, filter] = useState<string>(),
     [kind, select] = useState<"income" | "net" | "balance">();
   const [currency, setCurrency] = useState("CNY");
+  const [selection, setSelection] = useState<Set<string>>();
+  useBack(() => {
+    if (!selection) return false;
+    setSelection(undefined);
+    return true;
+  });
   const [hidden, setHidden] = useState(false);
   const [full, setFull] = useState(false);
   const transition = usePageMotion();
@@ -74,6 +85,7 @@ export function Ledger() {
   const returnTop = useRef<number | null>(null);
   const summaryCard = ".lg-page > .lg-scroll > .lg-total";
   function openReport() {
+    setSelection(undefined);
     returnTop.current = list.current?.scrollTop ?? 0;
     transition(summaryCard, () => setFull(true), ".lg-expanded");
   }
@@ -93,6 +105,7 @@ export function Ledger() {
   const [exporting, setExporting] = useState(false);
   const pending = useRef<{ key: string; op: string } | undefined>(undefined);
   function reset() {
+    setSelection(undefined);
     // Drilling into a category, date or different month starts a new list.
     returnTop.current = null;
     setDay(undefined);
@@ -165,9 +178,9 @@ export function Ledger() {
   function patch(p: Partial<Entry>) {
     if (draft) edit({ ...draft, entry: { ...draft.entry, ...p } });
   }
-  async function save(method: "add" | "update" | "void" | "restore") {
-    if (!draft || saving) return;
-    const { old, entry } = draft;
+  async function save(method: "add" | "update" | "void" | "restore", targetDraft = draft) {
+    if (!targetDraft || saving) return;
+    const { old, entry } = targetDraft;
     const target = { id: old?.id, revision: old?.revision };
     const fields = Object.fromEntries(
       Object.entries(entry).map(([k, v]) => [
@@ -218,6 +231,18 @@ export function Ledger() {
     () => filtered.filter((row) => row.currency === activeCurrency && (!onDay || row.date === onDay)),
     [filtered, activeCurrency, onDay],
   );
+  const tints = new Map(report?.categories.map((c, index) => [c.group, categoryTint(index)]));
+  const picked = useMemo(() => {
+    if (!selection?.size) return [];
+    const visible = new Map(shown.map(row => [row.id, row]));
+    return Array.from(selection).flatMap(id => visible.get(id) ?? []);
+  }, [selection, shown]);
+  const count = life.selectedEntries.replace("{count}", String(picked.length));
+  function askSelected() {
+    if (!picked.length) return;
+    setSelection(undefined);
+    onChat(ledgerDraft(picked, count, labels, copy.void));
+  }
   const display = (value: string) => (hidden ? "••••" : money(value));
   const changeMonth = (to: string) => {
     setMonth(to);
@@ -258,7 +283,7 @@ export function Ledger() {
     try {
       await saveFile(
         "MiBo-" + report.month + "-" + report.total.currency + ".png",
-        await monthlyImage(report, appearance.look, w),
+        await monthlyImage(report, chart, w),
       );
     } catch (e) {
       showError(e);
@@ -282,8 +307,9 @@ export function Ledger() {
   const dayTotals = useMemo(() => new Map(summary(shown, "date").map((t) => [t.group, t])), [shown]);
   return (
     <div className="lg-page">
+      {rowMenu.popup}
       {full && report && !voided ? (
-        <Monthly {...interactions} report={report} close={closeReport} share={() => void exportSummary()} />
+        <Monthly chart={chart} chooseChart={chooseChart} {...interactions} report={report} close={closeReport} share={() => void exportSummary()} />
       ) : (
         <>
           <LifeHeader
@@ -357,6 +383,9 @@ export function Ledger() {
               </div>
               <div className="pp-grow" />
               {voided && <small>{copy.void}</small>}
+              {!stats && !selection && !!shown.length && (
+                <Btn label={life.selectEntries} quiet small onClick={() => setSelection(new Set())} />
+              )}
               <Btn
                 label={copy.void}
                 active={voided}
@@ -368,7 +397,7 @@ export function Ledger() {
                   setVoid(!voided);
                 }}
               />
-              {!stats && (
+              {!stats && !selection && (
                 <Btn
                   label={w.filter}
                   active={hasFilters}
@@ -429,7 +458,8 @@ export function Ledger() {
                   </div>
                 )}
                 {shown.map((r, i) => {
-                  const Icon = rowIcon(r);
+                  const checked = selection?.has(r.id);
+                  const Icon = selection ? (checked ? CircleCheck : Circle) : rowIcon(r);
                   const sum = dayTotals.get(r.date);
                   const daily =
                     sum &&
@@ -458,7 +488,20 @@ export function Ledger() {
                       <button
                         type="button"
                         className="lg-row"
+                        aria-pressed={checked}
+                        {...rowMenu.bind(!selection && !saving && view.connected && !r.voided && {
+                          label: copy.voidEntry, icon: Archive,
+                          confirm: [r.date, r.note || r.category, display(r.amount)].filter(Boolean).join(" · "),
+                          run: () => save("void", { old: r, entry: r }),
+                        })}
                         onClick={() => {
+                          if (selection) {
+                            const next = new Set(selection);
+                            if (checked) next.delete(r.id);
+                            else next.add(r.id);
+                            setSelection(next);
+                            return;
+                          }
                           const { kind, date, amount, currency, note, category, tags, account, toAccount, originalId } =
                             r;
                           pending.current = undefined;
@@ -483,19 +526,7 @@ export function Ledger() {
                         <span
                           className="lg-glyph"
                           data-kind={r.kind}
-                          style={
-                            appearance.look === "mono"
-                              ? undefined
-                              : {
-                                  color: categoryTint(
-                                    appearance.look,
-                                    Math.max(
-                                      0,
-                                      report?.categories.findIndex((c) => c.group === (r.category ?? "")) ?? 0,
-                                    ),
-                                  ),
-                                }
-                          }
+                          style={selection ? undefined : { color: tints.get(r.category ?? "") }}
                         >
                           <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
                         </span>
@@ -532,22 +563,32 @@ export function Ledger() {
             )}
             {!loaded && !status && <div className="pp-empty">{w.opening}</div>}
           </div>
-          <LifeDock
-            icon={Plus}
-            label={copy.add}
-            hint={life.askLedger}
-            action={start}
-            disabled={!view.connected}
-            context={
-              life.ledgerContext +
-              " · " +
-              month +
-              " · " +
-              activeCurrency +
-              (category ? " · " + category : "") +
-              (onDay ? " · " + onDay : "")
-            }
-          />
+          {selection ? (
+            <div className="life-dock lg-selection">
+              <button type="button" className="life-mibo" onClick={askSelected} disabled={!picked.length}>
+                <span aria-live="polite">{count}</span>
+                <b>{life.askSelected}</b>
+              </button>
+              <button type="button" className="life-create" onClick={() => setSelection(undefined)}>{w.cancel}</button>
+            </div>
+          ) : (
+            <LifeDock
+              icon={Plus}
+              label={copy.add}
+              hint={life.askLedger}
+              action={start}
+              disabled={!view.connected}
+              context={
+                life.ledgerContext +
+                " · " +
+                month +
+                " · " +
+                activeCurrency +
+                (category ? " · " + category : "") +
+                (onDay ? " · " + onDay : "")
+              }
+            />
+          )}
         </>
       )}
       {picker && (

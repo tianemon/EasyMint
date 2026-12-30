@@ -26,7 +26,7 @@ export interface ProjectSessionSendReceipt {
 
 export interface MintBotProjectSessions {
   create(input: ProjectSessionOperation & { title: string }, signal: AbortSignal): Promise<ProjectSessionCreated>;
-  send(input: ProjectSessionOperation & { sessionId: string; instruction: string; title?: string; finalOnly?: boolean; muted?: boolean;
+  send(input: ProjectSessionOperation & { sessionId: string; instruction: string; mode?: "steer" | "followUp"; title?: string; finalOnly?: boolean; muted?: boolean;
     continuation?: { taskId:string; runId:string } },
     signal: AbortSignal): Promise<ProjectSessionSendReceipt>;
   follow?(input: ProjectSessionOperation & { sessionId:string; instruction:string }, signal:AbortSignal): Promise<ProjectSessionSendReceipt>;

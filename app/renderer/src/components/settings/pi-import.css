@@ -8,7 +8,7 @@
   color: var(--color-text-primary);
   padding: 22px;
   border-radius: 18px;
-  box-shadow: 0 16px 64px #0002;
+  box-shadow: var(--surface-menu-shadow);
   font-size: 13px;
   overflow: hidden;
 }
@@ -54,16 +54,16 @@
 }
 .pi-transfer :is(button, input, summary):focus-visible {
   outline: 0;
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
+  background: var(--surface-selected);
+  color: var(--color-text-primary);
 }
 .pi-transfer button:not(.btn-accent):not([role="checkbox"]):hover,
 .pi-transfer summary:hover {
   background: var(--color-surface-hover);
 }
 .pi-transfer button[aria-pressed="true"] {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
+  background: var(--surface-selected);
+  color: var(--color-text-primary);
 }
 .pi-transfer button:disabled {
   opacity: 0.5;
@@ -73,7 +73,7 @@
 .pi-transfer .pi-filter,
 .pi-transfer .pi-range,
 .pi-transfer .pi-note {
-  background: var(--color-surface-alt);
+  background: var(--surface-inset);
   border-radius: 12px;
   padding: 9px;
 }
@@ -112,7 +112,7 @@
   overflow-wrap: anywhere;
 }
 .pi-transfer .pi-entry:hover {
-  background: var(--color-surface-alt);
+  background: var(--surface-inset);
   border-radius: 10px;
 }
 .pi-transfer .pi-row small {
@@ -209,7 +209,7 @@
 }
 .pi-transfer .pi-options button[aria-pressed="true"],
 .pi-transfer nav button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--color-accent) 14%, var(--modal-fill));
+  background: var(--surface-selected);
   font-weight: 600;
 }
 .pi-transfer .pi-filter {
@@ -218,10 +218,11 @@
 .pi-transfer .pi-options button[aria-pressed="true"]:focus-visible,
 .pi-transfer nav button[aria-pressed="true"]:focus-visible,
 .pi-transfer button[role="checkbox"]:focus-visible {
-  background: var(--color-text-primary);
-  color: var(--modal-fill);
+  background: var(--surface-focus);
+  color: var(--color-text-primary);
 }
-.pi-transfer input:focus-visible {
-  background: var(--color-surface-hover);
+.pi-transfer .pi-filter:focus-within { background: var(--surface-focus); }
+.pi-transfer .pi-filter input:focus-visible {
+  background: transparent;
   color: var(--color-text-primary);
 }

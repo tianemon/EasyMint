@@ -384,7 +384,7 @@ it("opens MiBo settings in this workspace, remembers independent categories, and
   expect(host.querySelector('nav [aria-current="page"]')?.textContent).toBe(title());
   expect(host.querySelector('form[aria-label="开发对话"]')).not.toBeNull();
   await clickText("MiBo");
-  expect(title()).toBe("本机语音"); expect(host.querySelectorAll("nav button")).toHaveLength(10);
+  expect(title()).toBe("本机语音"); expect(host.querySelectorAll("nav button")).toHaveLength(9);
   await clickText("界面");
   expect(title()).toBe("界面");
   expect(host.querySelector('[role="switch"][aria-label="输入框光效"]')).not.toBeNull();
@@ -476,6 +476,12 @@ it("folds work rules by default, preserves an inline draft across closing, and s
   await toggle(true);
   expect(roleSettings).toHaveBeenCalledExactlyOnceWith("host-1");
   expect(rules()?.value).toBe("旧工作规则");
+  await input(rules()!,"撤销这次编辑");
+  await act(async()=>[...disclosure.querySelectorAll("button")].find(node=>node.textContent==="取消")!.click());
+  expect(disclosure.open).toBe(false);
+  await toggle(true);
+  expect(rules()?.value).toBe("旧工作规则");
+  expect(saveRoleSettings).not.toHaveBeenCalled();
   await input(rules()!,"新工作规则");
   await toggle(false);
   await toggle(true);

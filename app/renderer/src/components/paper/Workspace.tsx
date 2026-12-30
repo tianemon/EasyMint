@@ -15,9 +15,9 @@ import copy from "./copy.json";
 import { Btn, Dialog, PaperContext, safeName, usePaper, type Jump, type SaveFile } from "./common";
 import { pages } from "./pages.generated";
 import { Art } from "../../../../extensions/journal/renderer/Artwork";
-import { paperAppearanceKey, readPaperAppearance, type PaperAppearance } from "@shared/paper/appearance";
 import "./paper.css";
 import "./life.css";
+import { SchedulePage } from "./SchedulePage";
 import { BackAction } from "./Life";
 
 async function download(name: string, blob: Blob) {
@@ -32,22 +32,23 @@ async function download(name: string, blob: Blob) {
 
 interface Props {
   port: PaperPort;
-  section: Section;
+  section: Section | "schedule";
+  listComputer?: () => Promise<import("@shared/paper/model").ScheduleSummary[]>;
   locale: string;
   back: RefObject<(() => boolean) | null>;
   jump?: Jump;
   saveFile?: SaveFile;
+  pickFiles?: (dir:string)=>Promise<void>;
   onChat: (draft?: string) => void;
   onClose?: () => void;
-  initialAppearance?: PaperAppearance;
-  onAppearanceChange?: (value: PaperAppearance) => void;
   mobile?: boolean;
 }
 
 export function VersionPreview({ doc }: { doc: PaperDoc }) {
+  const { words } = usePaper();
   return (
     <>
-      <strong>{doc.title}</strong>
+      <strong>{doc.purged ? words.life.purged : doc.title}</strong>
       {doc.kind === "note" && <p className="pp-note-preview">{plain(doc.body)}</p>}
       {doc.kind === "sheet" && <Art sheet={doc} />}
     </>
@@ -82,7 +83,7 @@ function Conflicts({ items }: { items: PaperItem[] }) {
             </section>
           </div>
           <div className="pp-row pp-wrap">
-            {(["theirs", "mine", "both"] as const).map((choice) => (
+            {(["theirs", "mine", "both"] as const).filter(choice => !current.conflict?.purged || choice !== "mine").map((choice) => (
               <Btn
                 key={choice}
                 label={choice === "theirs" ? words.keepTheirs : choice === "mine" ? words.keepMine : words.keepBoth}
@@ -181,51 +182,22 @@ export default function PaperWorkspace({
   jump,
   back,
   saveFile = download,
+  pickFiles,
+  listComputer,
   onChat,
   onClose,
-  initialAppearance,
-  onAppearanceChange,
   mobile = false,
 }: Props) {
   const view = useSyncExternalStore(port.subscribe, port.view);
-  const [appearance, setLocalAppearance] = useState(() => {
-    if (mobile) return readPaperAppearance(initialAppearance);
-    try {
-      return readPaperAppearance(localStorage.getItem(paperAppearanceKey));
-    } catch {
-      return readPaperAppearance(null);
-    }
-  });
-  const [appDark, setAppDark] = useState(() => document.documentElement.dataset.theme === "dark");
-  const dark = appearance.mode === "auto" ? appDark : appearance.mode === "dark";
+  const [dark, setAppDark] = useState(() => document.documentElement.dataset.theme === "dark");
   useEffect(() => {
     const element = document.documentElement;
     const theme = () => setAppDark(element.dataset.theme === "dark");
     const observer = new MutationObserver(theme);
     observer.observe(element, { attributes: true, attributeFilter: ["data-theme"] });
     theme();
-    const sync = (event: StorageEvent) => {
-      if (event.key === paperAppearanceKey) setLocalAppearance(readPaperAppearance(event.newValue));
-    };
-    if (!mobile) window.addEventListener("storage", sync);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("storage", sync);
-    };
-  }, [mobile]);
-  const setAppearance = useCallback(
-    (value: PaperAppearance) => {
-      setLocalAppearance(value);
-      if (mobile) onAppearanceChange?.(value);
-      else
-        try {
-          localStorage.setItem(paperAppearanceKey, JSON.stringify(value));
-        } catch {
-          /* Session only. */
-        }
-    },
-    [mobile, onAppearanceChange],
-  );
+    return () => observer.disconnect();
+  }, []);
   const goBack = useCallback(() => {
     if (!back.current?.()) (onClose ?? onChat)();
   }, [back, onClose, onChat]);
@@ -263,8 +235,8 @@ export default function PaperWorkspace({
     };
   }, [back, error, onChat, onClose]);
   useEffect(() => {
-    void port.command({ type: "sync" }).catch(showError);
-  }, [port, showError]);
+    if (section !== "schedule" || view.connected) void port.command({ type: "sync" }).catch(showError);
+  }, [port, showError, section, view.connected]);
   const value = useMemo(
     () => ({
       frame,
@@ -272,16 +244,15 @@ export default function PaperWorkspace({
       view,
       words,
       saveFile,
+      pickFiles,
       showError,
       onChat,
       goBack,
-      appearance,
-      setAppearance,
       dark,
       backStack: stack.current,
       mobile,
     }),
-    [port, view, words, saveFile, showError, onChat, goBack, appearance, setAppearance, dark, mobile],
+    [port, view, words, saveFile, pickFiles, showError, onChat, goBack, dark, mobile],
   );
   return (
     <PaperContext.Provider value={value}>
@@ -290,15 +261,15 @@ export default function PaperWorkspace({
         className="pp-root"
         data-mobile={mobile}
         data-section={section}
-        data-look={section === "library" ? undefined : appearance.look}
+        data-look="classic"
         data-dark={dark}
       >
-        {mobile && section !== "library" && (!view.ready || view.extensions?.[section] === false) && (
+        {mobile && section !== "schedule" && (!view.ready || view.extensions?.[section] === false) && (
           <div className="pp-row pp-nav">
             <BackAction />
           </div>
         )}
-        <Content section={section} jump={jump} />
+        {section === "schedule" ? <SchedulePage listComputer={listComputer}/> : <Content section={section} jump={jump} />}
         {error && (
           <div role="alert" className="pp-error pp-row">
             <span>{error}</span>

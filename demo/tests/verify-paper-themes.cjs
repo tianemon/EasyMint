@@ -21,17 +21,26 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
       const b = await root.locator(right).first().boundingBox();
       assert(a.x + a.width <= b.x + 1 && a.y < b.y + b.height && b.y < a.y + a.height, left + " beside " + right);
     };
-    const choose = async (label) => {
-      await btn("外观主题").click();
-      assert.equal(await root.locator(".life-preferences > small:visible").count(), 0);
-      await btn(label, page.locator("dialog[open]")).click();
-      await btn("完成", page.locator("dialog[open]")).click();
+    await page.addInitScript(() => localStorage.setItem("mibo.paper.appearance.v1", JSON.stringify({look:"cream",mode:"dark"})));
+    const followsHost = async () => {
+      await root.waitFor();
+      assert.equal(await btn("外观主题").count(), 0);
+      assert.equal(await root.getAttribute("data-dark"), "false");
+      assert(await root.evaluate(el => {
+        const local = getComputedStyle(el);
+        return local.getPropertyValue("--pp-bg").trim() === getComputedStyle(document.documentElement).getPropertyValue("--color-content").trim();
+      }));
     };
-    const look = async (name) => page.locator('.pp-root[data-look="' + name + '"]').waitFor();
     await open("notes");
     await root.locator(".pp-editor").waitFor();
     await root.locator(".life-cover img").waitFor();
     await beside(".pp-list", ".pp-editor");
+    await followsHost();
+    await btn("整理").click();
+    await btn("方格").click();
+    await btn("完成").click();
+    await root.locator('.pp-editor[data-stationery="grid"]').waitFor();
+    assert((await root.locator(".pp-body").evaluate(el=>getComputedStyle(el).backgroundImage)).includes('linear-gradient'));
     const cover = await root.locator(".life-cover img").boundingBox();
     assert(cover.height > 40 && cover.width <= cover.height * 1.2);
     // Paging the toolbar must preserve both selection and formatting target.
@@ -50,23 +59,19 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     assert.equal(await page.evaluate(() => window.getSelection().toString()), selected);
     await btn("下划线", format).click();
     assert.equal(await firstLine.locator("u").innerText(), selected);
-    await page.locator(".mintbot-paper-navigation").getByRole("button", { name: "返回" }).click();
+    await btn("返回",root.locator(".pp-editor")).click();
     await beside(".pp-list .life-heading", ".pp-list .life-dock");
     await btn("未完成").click();
     assert.equal(await root.locator(".pp-list-row").count(), 1);
     await btn("旅行").click();
     await root.locator(".pp-list-row").filter({ hasText: "沿海公路" }).waitFor();
     await btn("全部").click();
-    await btn("搜索").click();
+    await root.getByRole("textbox", {name:"搜索",exact:true}).click();
     await root.locator(".pp-search input").fill("橘子茶");
     assert.equal(await root.locator(".pp-list-row").count(), 1);
     await root.locator(".pp-search input").fill("");
-    await choose("黑白极简");
-    await look("mono");
-    const image = await root.locator(".life-cover img").boundingBox();
-    assert(image.width < 200 && image.height > 40);
     await open("ledger");
-    await look("mono");
+    await followsHost();
     await root.locator(".lg-ratio").waitFor();
     await beside(".lg-total", ".lg-entry");
     await beside(".lg-page > .life-heading", ".lg-page > .life-dock");
@@ -74,16 +79,15 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     assert(!(await root.innerText()).includes("228"));
     assert(await btn("导出月报图片").isDisabled());
     await btn("显示金额").click();
-    await choose("奶油自然");
-    await look("cream");
-    await root.locator(".lg-pie").waitFor();
     await btn("展开月报").click();
+    await btn("环形").click();
+    await root.locator(".lg-pie").waitFor();
     await beside(".lg-expanded .lg-total", ".lg-expanded .lg-days");
     await root.locator(".lg-expanded .lg-cats button").first().click();
     assert.equal(await root.locator(".lg-entry").count(), 2);
     await btn("查看全部").click();
-    await choose("清透轻盈");
-    await look("air");
+    await btn("展开月报").click();
+    await btn("折线").click();
     await root.locator(".lg-wave").waitFor();
     // The website intentionally intercepts anchor navigation. Check the actual
     // export Blob on that boundary without enabling downloads from a public demo.
@@ -108,7 +112,6 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     assert.match(file.name, /MiBo-\d{4}-\d{2}-CNY\.png/);
     assert.equal(file.width, 1080);
     assert(file.height > 1000);
-    await btn("展开月报").click();
     const bar = await root.locator(".lg-report-head").boundingBox();
     await page.mouse.move(bar.x + bar.width / 2, bar.y + 20);
     await page.mouse.down();
@@ -116,7 +119,7 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     await page.mouse.up();
     await root.locator(".lg-expanded").waitFor({ state: "hidden" });
     await open("journal");
-    await look("air");
+    await followsHost();
     await root.locator(".pp-stage").waitFor();
     await beside(".pp-stage", ".journal-actions");
     const layers = root.locator(".pp-stage .pp-art > [data-layer]");
@@ -124,6 +127,7 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     await btn("版式").click();
     assert.equal(await root.locator("dialog[open] small:visible").count(), 0);
     await btn("留白相纸").click();
+    await btn("应用版式").click();
     await root.locator(".pp-stage .pp-art > [data-layer]").nth(count).waitFor();
     assert((await layers.count()) > count);
     await btn("撤销").click();
@@ -135,20 +139,15 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     await btn("关闭", root.locator("dialog[open]")).click();
     await btn("下一个").click();
     await root.locator(".pp-stage").getByText("橘子茶").waitFor();
-    await choose("生活记录");
-    await look("classic");
-    await root.locator(".pp-stage").getByText("橘子茶").waitFor();
     await page.setViewportSize({ width: 390, height: 730 });
     const stage = await root.locator(".pp-stage").boundingBox();
     const tools = await root.locator(".journal-actions").boundingBox();
     assert(stage.y + stage.height <= tools.y);
-    await btn("外观主题").click();
-    await btn("深色", root.locator("dialog[open]")).click();
-    await btn("完成", root.locator("dialog[open]")).click();
+    await page.evaluate(()=> document.documentElement.dataset.theme="dark");
     await page.locator('.pp-root[data-dark="true"]').waitFor();
     assert(await root.evaluate((el) => el.clientWidth + 1 >= el.scrollWidth));
     assert.deepEqual(errors, []);
-    console.log("PASS notebook covers, shared appearances, report, export, page layout and studio");
+    console.log("PASS notebook covers, shared host colors and individual note stationery, report, export, page layout and studio");
     await page.close();
   } finally {
     await browser.close();

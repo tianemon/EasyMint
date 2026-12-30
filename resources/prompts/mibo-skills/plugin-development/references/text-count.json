@@ -1,0 +1,16 @@
+{
+  "manifest": {
+    "schema": 1,
+    "id": "text-count",
+    "title": "字符统计",
+    "version": "1.0.0",
+    "operations": [{
+      "id": "count",
+      "entry": "count.js#count",
+      "input": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] },
+      "tool": { "name": "ext_text_count", "description": "按 Unicode 码点统计文本长度，包含空格和换行。" }
+    }],
+    "tests": [{ "operation": "count", "input": { "text": "一 𠮷" }, "expected": 3 }]
+  },
+  "files": { "count.js": "export function count({text}) { return Array.from(text).length; }" }
+}

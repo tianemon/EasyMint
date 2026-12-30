@@ -16,6 +16,9 @@ export function install(scene, demo) {
     responses(scene, demo);
   const studio = !!demo.prelude;
   const imageSample = new URLSearchParams(location.search).get("sample")==="image";
+  const editorSample = new URLSearchParams(location.search).get("sample")==="mibo-editors";
+  let memory = {file:"BOT_MEMORY.md", content:"周报按项目分组。", hash:"a".repeat(64)};
+  let rules = {rules:"先写结论，再说明原因。",revision:"1"};
   const imagePath = "/demo/generated.png";
   const events = new Map();
   const fire = (key, ...data) => events.get(key)?.forEach((fn) => fn(...data));
@@ -34,7 +37,7 @@ export function install(scene, demo) {
     mode: "local",
     instanceId,
     deviceId:"mac",
-    access: { manage: true },
+    access: { manage: true, editRole: editorSample },
     address: "http://127.0.0.1:47779",
   };
   const local = {
@@ -162,6 +165,7 @@ export function install(scene, demo) {
       connection: link,
       localProjects: local,
       lan,
+      remoteAccess: {enabled:false,state:"off"},
       canInvite: true,
     },
     "mintBot.mobilePairingTarget": {
@@ -483,6 +487,21 @@ export function install(scene, demo) {
       fire("mintBot.onChange");
       return enabled;
     },
+    ...(editorSample && {
+      "mintBot.readMemory":()=>memory,
+      "mintBot.saveMemory":(content,hash)=>{
+        if(hash!==memory.hash)throw Error("记忆已更新");
+        memory={...memory,content,hash:crypto.randomUUID().replaceAll("-","").repeat(2)};
+        return memory;
+      },
+      "mintBot.roleSettings":()=>rules,
+      "mintBot.saveRoleSettings":(next,revision)=>{
+        if(revision!==rules.revision)throw Error("工作规则已更新");
+        rules={rules:next?.rules??"",revision:crypto.randomUUID()};
+        return rules;
+      },
+      "mintBot.personaSettings":()=>({bases:{maid:""},revision:"1",settings:{privateName:"",habits:[],characters:{}},unavailable:[]}),
+    }),
     "mintBot.listTodos":()=>[],
     "scheduledTasks.list":()=>schedules,
     "scheduledTasks.options":()=>({projects:[{id:project.id,path:project.path,name:project.name}],models:[]}),
@@ -511,9 +530,16 @@ export function install(scene, demo) {
       if (key === "setupComplete") settings.setupComplete = value;
     },
     "mintBot.providers":()=>botImages.apiProviders,
-    "mintBot.importProvider":(_,id)=>{botImages.apiProviders.configs[id]={...settings.apiProviders.configs[id],apiKey:"",keyConfigured:true};},
-    "mintBot.hostWebSettings":()=>({instanceId,provider:"tavily",fetchProvider:"tavily",configured:{}}),
-    "mintBot.imageSettings":()=>structuredClone(botImages),
+    "mintBot.importProvider":(_,id)=>{botImages.apiProviders.configs[id]={...settings.apiProviders.configs[id],apiKey:"",keyConfigured:true,keyLength:settings.apiProviders.configs[id].apiKey?.length};},
+    "mintBot.hostWebSettings":()=>({instanceId,provider:"tavily",fetchProvider:"tavily",configured:{tavily:true},keyLengths:{tavily:29}}),
+    "mintBot.imageSettings":()=>{
+      const result=structuredClone(botImages);
+      for(const item of result.nativeAi.customImages??[]){
+        if(item.apiKey){item.keyConfigured=true;item.keyLength=item.apiKey.length;}
+        item.apiKey="";
+      }
+      return result;
+    },
     "mintBot.saveImageSettings":input=>Object.assign(input.changes?botImages.nativeAi:botImages,input.changes??input),
     "mintBot.previewDelivery":()=>({kind:"image",mime:"image/png",name:"generated.png",url:"./appicon-light.png"}),
     "mintBot.saveAppearance":style=>{profile.style=style;fire("mintBot.onChange");return style;},
@@ -561,6 +587,9 @@ export function install(scene, demo) {
       if (action.action === "manage-device")
         local.commandsEnabled = action.enabled;
       if (action.action === "set-lan") lan.host = action.host;
+      if (action.action === "set-remote-access" && action.enabled) lan.host??=action.host??lan.addresses[0];
+      if (action.action === "set-remote-access") vals["mintBot.deviceSettings"].remoteAccess =
+        {enabled:action.enabled,state:action.enabled?"waiting":"off"};
       return { status: "done" };
     },
     "assets.act": () => {

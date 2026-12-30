@@ -32,6 +32,7 @@ const url=new URL('#tour',process.env.EM_DEMO_URL || 'http://127.0.0.1:8794/').h
   await page.locator('[data-demo=mibo]').click();
   await frame.getByRole('button',{name:'让 Mint 帮我配置 MiBo'}).waitFor();
   await page.locator('[data-demo=create]').click();
+  await dlg.getByRole('button', {name:/详细指引/}).click();
   await dlg.getByPlaceholder('例如：个人记账本').waitFor();
   assert.equal(await dlg.getByPlaceholder('例如：个人记账本').inputValue(),'切换后保留的草稿');
   assert.equal(await frame.locator('html').getAttribute('data-verify-identity'),'same-page');

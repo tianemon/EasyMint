@@ -32,6 +32,7 @@ it("shows each provider's quota and Key console even with saved keys", async () 
       expect(help.getAttribute("aria-expanded")).toBe("true");
       expect(explanation.hidden).toBe(false);
       expect(explanation.textContent).toContain(amount);
+      expect(explanation.textContent).toContain("这台电脑");
       expect(explanation.querySelector("a")?.href).toBe(url);
       await act(async () => help.click());
       expect(explanation.hidden).toBe(true);

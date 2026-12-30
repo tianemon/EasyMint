@@ -31,7 +31,7 @@ import { PinIcon } from "./PinLayer";
 import { BubbleActionCheck, CopyBubbleBtn } from "./ChatBubbleActions";
 import { SentChatAttachments } from "./SentChatAttachments";
 import {plainMarkdownPreview} from "../lib/markdown-preview";
-import { UserMessageText } from "./UserMessageText";
+import { MessageBody } from "./UserMessageText";
 import { ChatAttachmentMenu } from "./ui/ChatAttachmentMenu";
 import { WindowControls } from "./WindowControls";
 import type {ChecklistDispatch} from "./PinChecklist";
@@ -268,7 +268,7 @@ const ChatLine = memo(function ChatLine({ portrait,throwTo,role, platform, text,
         <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
           {quotedAction}{pluginAction}
           {reaction && <MessageReaction emoji={reaction}/>}
-          {text && <UserMessageText text={text} />}
+          {text && <MessageBody text={text} />}
           {issue && <p role="alert">{appText(issue)}</p>}
         </div>
       )}
@@ -427,7 +427,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
     return true;
   }, []);
   const [voiceToolbar,setVoiceToolbar]=useState<HTMLSpanElement|null>(null);
-  const [panel, setPanel] = useState<"settings" | "host-settings" | "voice-settings" | "styles" | "tasks" | "agents" | MiBoFeature["id"] | undefined>(() =>
+  const [panel, setPanel] = useState<"settings" | "host-settings" | "voice-settings" | "styles" | "tasks" | "agents" | MiBoFeature["id"] | "schedule" | undefined>(() =>
     new URLSearchParams(window.location.hash.split("?")[1]).has("settings") ? "settings" : undefined);
   useEffect(() => embedded ? undefined : api.onOpenSettings?.(() => setPanel("settings")), [api,embedded]);
   const [topicJump,setTopicJump]=useState<string>();
@@ -438,7 +438,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
   useEffect(() => {
     if (miBoFeatures.some(item => item.id === panel && !extensions[item.id])) setPanel(undefined);
   }, [extensions, panel]);
-  const paperPanel=feature?.surface==="paper"?feature.id:undefined;
+  const paperPanel=panel==="schedule" ? "schedule" : feature?.surface==="paper"?feature.id:undefined;
   const paperBack=useRef<(()=>boolean)|null>(null);
   const openNote=useCallback((id:string,item?:string)=>{setNoteJump({id,item});setPanel("notes");},[]);
   const taskAnchor = useRef<HTMLButtonElement>(null);
@@ -988,7 +988,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
           <button type="button" className="sb-menu-btn" aria-label={uiText("ui.MintBot.back")}
             onClick={()=>{if(!paperBack.current?.())setPanel(undefined);}}>
             <ChevronLeft size={18}/>
-            {feature && (paperPanel === "library" ? uiText(feature.label) : uiText("ui.MintBot.back"))}
+            {uiText("ui.MintBot.back")}
           </button>
         </div>}
         {!showingSettings && <div className="mintbot-header-actions no-drag">
@@ -1095,7 +1095,7 @@ export function MintBotWindow({visible=true,embedded=false}:{visible?:boolean;em
                   !displayed.messages.some(m => m.role === "user" && m.requestId === r.id)).map(row =>
                   <div key={row.id} className="mintbot-user-row">
                     <div className="msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] min-w-0">
-                      {row.quote&&<div className="mintbot-quote-source">{plainMarkdownPreview(row.quote.text)}</div>}{row.files.map(f => <div key={f.id}>{f.name}</div>)}{row.text && <UserMessageText text={row.text}/>}
+                      {row.quote&&<div className="mintbot-quote-source">{plainMarkdownPreview(row.quote.text)}</div>}{row.files.map(f => <div key={f.id}>{f.name}</div>)}{row.text && <MessageBody text={row.text}/>}
                     </div>
                     {!row.error && !row.accepted && <small className="text-text-muted" role="status">{uiText("mintbot.sendingMessage")}</small>}
                     {row.error && <small><span role="alert">{row.error}</span>{" "}

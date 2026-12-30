@@ -1,3 +1,5 @@
+import { miBoClientTls } from "./mibo-client-tls";
+import { checkServerIdentity } from "node:tls";
 import { miBoHostUpdateQuery,miBoBundledRelease,miBoBundleOfferHeader,miBoBundleInstanceHeader } from "../../shared/mibo-host-update";
 import type { HostUpdateControl } from "./mibo-update-control";
 import { assertMiBoBundleUpload, MiBoBundleReceiveError, updateFolder, withUploadedMiBoBundle } from "./mibo-bundle-update";
@@ -20,6 +22,7 @@ import { deviceRequest, miboConnectionData, miboConnectionMethods, miboRequest, 
 import { deviceCommandRequest, deviceCommandResult } from "../../shared/mibo-device-command";
 import { miBoDeviceStatus, miBoDeviceStatusInput } from "../../shared/mibo-device-status";
 import type { MiBoGroupTraffic } from "../../shared/mibo-connections";
+import { control as remoteControl, RemoteProfiles } from "./mibo-remote/profiles";
 import { atomicWrite } from "./native-config-storage";
 import type { MiBoUsage } from "./mibo-token-usage";
 
@@ -176,12 +179,18 @@ async function body(request: IncomingMessage, maxBytes = limit) {
   catch { throw new Error("MiBo 请求格式无效。"); }
 }
 
-export function rpcRequest<T>(base: string, route: string, credential?: string, data?: unknown, certificate?: string, timeout = 12_000, updateDeviceCredential?: string): Promise<T> {
+export function rpcRequest<T>(base: string, route: string, credential?: string, data?: unknown, certificate?: string, timeout = 12_000, updateDeviceCredential?: string, privatePort?: number): Promise<T> {
   const address = new URL(route, parseMiBoAddress(base));
   const payload = data === undefined ? undefined : Buffer.from(JSON.stringify(data));
   return new Promise((resolve, reject) => {
     const request = (address.protocol === "https:" ? httpsRequest : httpRequest)(address, {
-      method: payload ? "POST" : "GET", ca: certificate,
+      method: payload ? "POST" : "GET", ...miBoClientTls(certificate),
+      // Dial the supervisor locally even if the LAN changed. Its certificate
+      // still identifies the original paired address, not the loopback IP.
+      ...(privatePort && route==="/remote-access/control" && address.protocol==="https:" && certificate ? {
+        hostname:"127.0.0.1", port:privatePort, agent:false as const,
+        checkServerIdentity:(_host,cert)=>checkServerIdentity(address.hostname,cert),
+      } : {}),
       headers: {
         ...(credential ? { authorization: "Bearer " + credential } : {}),
         [platformHeader]: process.platform,
@@ -211,11 +220,17 @@ export function miboSocket(connection: MiBoConnection, route: string, role: "des
       ...(groupTraffic ? { [groupTrafficHeader]: "1" } : {}),
       ...(role === "device" && commands ? { [commandHeader]: "1" } : {}),
       ...(role === "device" && deviceStatus ? { [deviceStatusHeader]: "1" } : {}) },
-    ca: connection.certificate, maxPayload: limit, handshakeTimeout: 8_000, perMessageDeflate: false,
+    ...miBoClientTls(connection.certificate), maxPayload: limit, handshakeTimeout: 8_000, perMessageDeflate: false,
   });
 }
 
 export class MiBoLink {
+  private remote?: { owner: string; profiles: RemoteProfiles };
+  enableRemoteProfiles(owner: string) {
+    const profiles = new RemoteProfiles(this.db, this.instanceId);
+    profiles.initialize();
+    this.remote = { owner, profiles };
+  }
   private readonly db: DatabaseSync;
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: limit, perMessageDeflate: false });
   private readonly throwSubscribers=new ThrowSubscribers();
@@ -453,6 +468,29 @@ export class MiBoLink {
       return response(res,200,{result:true});
     }
     if (client?.role !== "desktop") return response(res, 401, { error: "请先配对 MiBo。" });
+    if (this.remote && req.url?.startsWith("/remote-access/")) {
+      const { profiles, owner } = this.remote;
+      if (req.url === "/remote-access/control" && req.method === "POST") {
+        if (client.device !== owner || !this.access(owner)?.manage) return response(res,403,{error:"仅本机可管理远程访问。"});
+        const input = remoteControl.parse(await body(req, 4096));
+        if (this.client(req)?.device !== owner || !this.access(owner)?.manage) return response(res,403,{error:"配对已解除。"});
+        profiles.change(input);
+        this.emit("mintbot:settings-changed");
+        return response(res,200,{result:true});
+      }
+      if (req.url === "/remote-access/profile" && req.method === "POST" && this.tls) {
+        const request = z.strictObject({ instanceId:z.uuid(), deviceId:z.uuid(), ack:z.uuid().optional() }).parse(await body(req, 1024));
+        if(request.instanceId!==this.instanceId || request.deviceId!==client.device || this.client(req)?.device!==client.device)
+          return response(res,403,{error:"设备配对不匹配。"});
+        if(request.ack) {
+          const ok = profiles.acknowledge(client.device,request.ack);
+          if(ok)this.emit("mintbot:devices-changed");
+          return response(res,200,{result:ok});
+        }
+        return response(res,200,{result:profiles.profile(client.device)});
+      }
+      return response(res,404,{error:"当前连接不支持远程配置。"});
+    }
     if(req.url==="/host-update/restart-guard"&&req.method==="POST"&&process.env.EASYMINT_MIBO_SPLIT_WORKER==="1"){
       if(!this.tls&&["forwarded","x-forwarded-for","x-forwarded-proto"].some(name=>req.headers[name]!==undefined)&&
         !(process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY==="1"&&req.headers["x-forwarded-proto"]==="https"))
@@ -531,7 +569,7 @@ export class MiBoLink {
       if (!access) return response(res, 401, { error: "设备配对已解除。" });
       const guard=process.env.EASYMINT_MIBO_SPLIT_WORKER==="1"&&(await import("./mibo-update-control")).splitGuardState();
       const mayRestart=guard&&guard.ok&&!!this.db.prepare("SELECT 1 FROM clients WHERE device=? AND role='desktop' AND can_manage=1").get(client.device);
-      return response(res, 200, { result: { ...status, ...(guard?{hostGuardVersion:guard.version}:{}),
+      return response(res, 200, { result: { ...status, ...(this.remote?{remoteAccess:this.remote.profiles.status(client.device)}:{}), ...(guard?{hostGuardVersion:guard.version}:{}),
         ...(mayRestart?{hostGuardRestartAvailable:1}:{}), ownerId: this.ownerId, access } });
     }
     if (req.url === "/chat" && req.method === "POST") {

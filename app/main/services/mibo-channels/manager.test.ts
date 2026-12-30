@@ -141,7 +141,7 @@ describe("channel host configuration", () => {
   it("persists encrypted values, blanks preserve secrets, explicit clearing cannot leave a channel enabled", async () => {
     const { folder, manager, create, qq } = fixture();
     expect(manager.save(draft, owner).channels[0]).toMatchObject({
-      values: { appId: "qq-id" }, configuredSecrets: ["appSecret"], revision: 1, status: "connected",
+      values: { appId: "qq-id" }, configuredSecrets: ["appSecret"], secretLengths: { appSecret: "private-secret".length }, revision: 1, status: "connected",
     });
     const next = { ...draft, revision: 1, values: { appSecret: "" } };
     expect(JSON.stringify(manager.save(next, owner))).not.toContain("private-secret");

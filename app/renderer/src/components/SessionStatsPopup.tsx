@@ -116,7 +116,7 @@ export function SessionStatsPopup({ anchor, sessionId, projectPath, onClose, onC
             ))}
           </div>
 
-          <div className="border-t border-border pt-3">
+          <div className="pt-3">
             <div className="text-text-secondary mb-2">{uiText("ui.SessionStatsPopup.tokenUsage")}</div>
             <div className="space-y-1">
               <Row label={uiText("ui.SessionStatsPopup.input")} value={tokens(stats?.tokens.input)} />
@@ -124,14 +124,14 @@ export function SessionStatsPopup({ anchor, sessionId, projectPath, onClose, onC
               {!!stats?.tokens.cacheRead && <Row label={uiText("ui.SessionStatsPopup.cacheRead")} value={tokens(stats.tokens.cacheRead)} />}
               {!!stats?.tokens.cacheWrite && <Row label={uiText("ui.SessionStatsPopup.cacheWrite")} value={tokens(stats.tokens.cacheWrite)} />}
               {/* 子分割线：比段落分割线更淡，表示「这是上面这一组的合计」 */}
-              <div className="border-t border-border/50 pt-1 mt-1">
+              <div className="pt-1 mt-1">
                 <Row label={uiText("ui.SessionStatsPopup.total")} value={tokens(stats?.tokens.total)} emphasis />
               </div>
             </div>
           </div>
 
           {stats?.contextUsage && (
-            <div className="border-t border-border pt-3 space-y-1">
+            <div className="pt-3 space-y-1">
               <div className="text-text-secondary mb-1">{uiText("ui.SessionStatsPopup.contextUsage")}</div>
               <Row label={uiText("ui.SessionStatsPopup.share")} value={fmtPct(stats.contextUsage.percent)} />
               <Row label={uiText("ui.SessionStatsPopup.used")} value={tokens(stats.contextUsage.tokens)} />
@@ -139,7 +139,7 @@ export function SessionStatsPopup({ anchor, sessionId, projectPath, onClose, onC
             </div>
           )}
 
-          <div className="border-t border-border pt-3">
+          <div className="pt-3">
             <Row
               label={uiText("ui.ChatInput.averageCacheHitRate").trim()}
               value={cacheRate !== null ? `${cacheRate}%` : undefined}
@@ -148,11 +148,11 @@ export function SessionStatsPopup({ anchor, sessionId, projectPath, onClose, onC
           </div>
 
           {onCompress && (
-            <div className="border-t border-border pt-2 flex justify-end">
+            <div className="pt-2 flex justify-end">
               <button
                 type="button"
                 onClick={onCompress}
-                className="h-6 px-2 rounded-[var(--radius-lg)] bg-surface-hover text-xs text-text-secondary hover:text-text-primary"
+                className="h-6 px-2 rounded-[var(--radius-lg)] bg-surface-alt hover:bg-surface-hover focus-visible:bg-surface-hover text-xs text-text-secondary hover:text-text-primary"
               >
                 {uiText("ui.SessionStatsPopup.compactSession")}</button>
             </div>

@@ -232,8 +232,8 @@ export function FileTreeSelector({ files, onChange }: FileTreeSelectorProps): JS
   };
 
   return (
-    <div className="bg-surface rounded-[var(--radius-lg)] border border-border overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border gap-2">
+    <div className="rounded-[var(--radius-lg)] em-inset overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1.5 gap-2">
         <div className="flex items-center gap-2 shrink-0">
           <button type="button" className="text-[length:var(--text-2xs)] text-text-secondary hover:text-accent transition-colors" onClick={selectAll}>{uiText("ui.ChatPanel.selectAll")}</button>
           <span className="text-text-muted">·</span>

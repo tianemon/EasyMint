@@ -1,3 +1,4 @@
+import { miboSteerType } from "./mibo-project-source";
 import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { toolMessageForUi } from "../../shared/tool-presentation";
 import { parseSessionEntryTime } from "../../shared/session-time";
@@ -350,7 +351,7 @@ async function parseEntriesToMessages(mgr: { getEntries(): unknown[]; getLeafId(
         message: {
           role: "user",
           content: custom.content ?? [],
-          customType: custom.customType,
+          customType: custom.customType === miboSteerType ? undefined : custom.customType,
           details: custom.details,
           timestamp: new Date(custom.timestamp ?? entry.timestamp).getTime(),
         },

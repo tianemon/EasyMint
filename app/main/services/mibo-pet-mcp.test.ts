@@ -152,3 +152,26 @@ it("only offers inert props to a negotiated desktop ticket (including mounted cl
   expect(()=>cleanPerformance({steps:[{action:"rip_icon",parallel:[{action:"smile"}]}]})).toThrow();
   expect(()=>cleanPerformance({steps:[{action:"rip_icon",path:"fake.txt"}]})).toThrow();
 });
+
+it("shares desktop routines between preview, wheel and MCP without leaking them to legacy or mobile clients",async()=>{
+  const {wheelGroups,petRoutine}=await import("../../shared/mibo-pet-choices");
+  const {desktopPetAccents,desktopPresets}=await import("../../shared/mibo-pet");
+  for(const avatar of petAvatars){
+    const persona=desktopPetAccents[avatar],stage={...modern,avatar,persona};
+    for(const id of Object.values(wheelGroups).flat())cleanPerformance(petRoutine(id,avatar,persona,"zh"));
+    for(const action of desktopPresets){
+      const expected=petRoutine(action,avatar,persona,"zh");
+      const result=JSON.parse(await callPetMcp(stage,"mibo_perform",{steps:[{action}]}));
+      expect(result.steps).toEqual(expected.steps);
+    }
+  }
+  const deliver=vi.fn(async()=>{});
+  for(const stage of [{...modern,mobile:true},{...modern,protocol:undefined}]){
+    const caps=JSON.parse(await callPetMcp({...stage,deliver},"mibo_pet_capabilities",{}));
+    for(const action of wheelGroups.routines){
+      expect(caps.presets[action]).toBeUndefined();
+      await expect(callPetMcp({...stage,deliver},"mibo_perform",{steps:[{action}]})).rejects.toThrow();
+    }
+  }
+  expect(deliver).not.toHaveBeenCalled();
+});

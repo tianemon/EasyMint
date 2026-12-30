@@ -160,3 +160,11 @@ it("continues across more than twenty calls without counting covered, active or 
     expect(seed.input.map(m=>m.content[0]!.text)).toEqual(Array.from({length:20},(_,i)=>"片段"+(i+2)));
   }
 });
+
+it("keeps both speakers in a brief fallback without shortening the transcript",()=>{
+  const {write}=fixture();
+  const fragments=[{...fragment(1),text:"甲".repeat(120)},{...fragment(2),role:"assistant" as const,text:"乙".repeat(120)}];
+  write.append({id:id(1),generation:"seed",completed:true,complete:true,fragments});
+  expect(write.calls()[0]).toMatchObject({generated:false,summary:"甲".repeat(47)+"… / "+"乙".repeat(47)+"…"});
+  expect(write.call(id(1))?.fragments).toEqual(fragments);
+});

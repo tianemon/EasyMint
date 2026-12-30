@@ -2,17 +2,34 @@ import { Eye, EyeOff } from "lucide-react";
 import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
 import { uiText } from "../../lib/i18n";
 
-export const savedKeyMask = "••••••••";
+import { SettingsHelp } from "./SettingsHelp";
+
+export function savedKeyMask(length?: number): string {
+  return length && Number.isSafeInteger(length) && length > 0 && length <= 65536
+    ? "•".repeat(length) : uiText("mintbot.hostWeb.configured");
+}
+
+export function keyLengthOf(value: unknown): number | undefined {
+  if (value && typeof value === "object" && "keyLength" in value && typeof value.keyLength === "number")
+    return value.keyLength;
+}
+
+export function KeyStorageHelp({ name, host = false }: { name: string; host?: boolean }) {
+  return <SettingsHelp label={uiText("credentials.location", {name})}>
+    {uiText(host ? "credentials.host" : "credentials.local")}
+  </SettingsHelp>;
+}
 
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "type"> & {
   configured?: boolean;
+  savedLength?: number;
   revealSaved?: () => Promise<string | undefined>;
   containerClass?: string;
 };
 
 // A saved-only value is never copied into the draft. Remote credentials have no
 // revealSaved callback; the eye can inspect only the user's new input there.
-export function SecretInput({ configured, revealSaved, containerClass = "", ...props }: Props) {
+export function SecretInput({ configured, savedLength, revealSaved, containerClass = "", ...props }: Props) {
   const [visible, setVisible] = useState(false);
   const [preview, setPreview] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -53,7 +70,7 @@ export function SecretInput({ configured, revealSaved, containerClass = "", ...p
       }}
       style={{ ...props.style, ...(canShow ? { paddingInlineEnd: "2rem" } : {}) }}
       type={showing && (!savedOnly || revealed) ? "text" : "password"}
-      placeholder={savedOnly ? savedKeyMask : props.placeholder}
+      placeholder={savedOnly ? savedKeyMask(savedLength) : props.placeholder}
       {...(revealed ? { value: revealed, readOnly: true } : {})} />
     {canShow && <button type="button" disabled={props.disabled} aria-pressed={showing}
       aria-label={[props["aria-label"], label].filter(Boolean).join(" ")} data-em-tooltip={label}

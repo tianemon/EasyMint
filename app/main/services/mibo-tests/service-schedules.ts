@@ -11,6 +11,33 @@ import { botSessionFile, botTaskFile } from "../mintbot-generation";
 import type { ServiceFixture } from "../mintbot-service.test";
 
 export function registerSchedules({ fixture, call, botRoot, botGeneration, readTaskRows, startHost, scheduledFixture }: ServiceFixture) {
+  it("creates an idempotent manual reminder, lists it across devices and runs it via the host scheduler",async()=>{
+    const {schedules,generation}=await scheduledFixture();
+    const {library}=await call("paper",{action:"hello"}) as {library:string};
+    const text="预约取件";
+    vi.useFakeTimers({toFake:["Date"]});
+    try {
+      vi.setSystemTime(new Date("2026-12-06T01:00:00Z"));
+      schedules.start();
+      const request={action:"schedule-reminder",op:randomUUID(),library,generation,text,
+        timing:{repeat:"once",timeZone:"Asia/Shanghai",time:"09:01",date:"2026-12-06"}};
+      await expect(call("paper",{...request,generation:randomUUID()})).rejects.toThrow("切换");
+      const plan=await call("paper",request) as import("../../../shared/paper/model").ScheduleSummary;
+      expect(await call("paper",request)).toEqual(plan);
+      expect(await call("paper",{action:"schedule-list",library})).toMatchObject({enabled:true,tasks:[{id:plan.id,title:text,kind:"reminder",state:"active",nextAt:plan.nextAt}]});
+      expect(plan).not.toHaveProperty("instructions");
+      const change={action:"schedule-state",library,generation,id:plan.id,rev:plan.revision,change:"pause"};
+      const paused=await call("paper",change) as typeof plan;
+      expect(paused.state).toBe("paused");
+      await expect(call("paper",change)).rejects.toThrow();
+      await call("paper",{...change,change:"resume",rev:paused.revision});
+      vi.setSystemTime(plan.nextAt!);
+      schedules.wake();
+      await vi.waitFor(()=>expect(schedules.read(plan.id,generation)?.runs).toMatchObject([{state:"completed",result:text}]));
+      expect(fixture.create).not.toHaveBeenCalled();
+    } finally {vi.useRealTimers();await schedules.close()}
+  });
+
   it("delivers the first note reminder once through the real scheduler without a chat or a model",async()=>{
     const {schedules,generation}=await scheduledFixture();
     const {library}=await call("paper",{action:"hello"}) as {library:string};

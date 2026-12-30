@@ -20,14 +20,18 @@ function reply(socket:Duplex,code:"502 Bad Gateway"|"503 Service Unavailable"){
  * new remote listen ports, reusable proxy flags or forwarded auth are necessary. */
 export async function listenMiBoGuardEdge(host:string,port:number,certFile?:string,keyFile?:string,options?:{
   separateGuard:boolean;updatesOnly?:boolean;
+  localBridge?: { host:string; certificate:string; accept:(req:IncomingMessage,upgrade:boolean)=>boolean };
 }){
   const tls=certFile&&keyFile?{cert:readFileSync(certFile),key:readFileSync(keyFile)}:undefined;
-  const fingerprint=tls&&new X509Certificate(tls.cert).fingerprint256;
+  const bridge=options?.localBridge;
+  if(bridge && (!tls || host!=="127.0.0.1"))throw Error("Remote bridge requires loopback TLS");
+  const fingerprint=tls&&new X509Certificate(bridge?.certificate ?? tls.cert).fingerprint256;
   type Target={port:number;agent:Agent|HttpAgent;active:Set<()=>void>};
   let upstream:Target|undefined,guard:Target|undefined;
   const route=(req:IncomingMessage)=>options?.separateGuard && ["/host-update/status","/host-update/bundle",miBoUpdateEventsPath,miBoHostRecoveryStatusPath,miBoHostRecoveryRestartPath].includes(req.url??"")
     ?guard:options?.updatesOnly?undefined:upstream;
   const handler=(req:IncomingMessage,res:ServerResponse)=>{
+    if(bridge && !bridge.accept(req,false)){res.writeHead(403);res.end();return;}
     const target=route(req);
     if(!target&&!options?.separateGuard){res.writeHead(503).end();return;}
     if(!target){res.writeHead(503,{"content-type":"application/json","cache-control":"no-store"}).end(JSON.stringify({error:"MiBo 暂时不可用"}));return;}
@@ -50,6 +54,7 @@ export async function listenMiBoGuardEdge(host:string,port:number,certFile?:stri
   }
   edge.on("upgrade",(req,socket,head)=>{
     if(!options?.separateGuard&&req.url===miBoUpdateEventsPath)return; // The authenticated guard handler owns this one route.
+    if(bridge && !bridge.accept(req,true)){socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");return;}
     const target=route(req);
     if(!target){reply(socket,"503 Service Unavailable");return;}
     const proxy=toWorker(req,target,true);
@@ -92,7 +97,7 @@ export async function listenMiBoGuardEdge(host:string,port:number,certFile?:stri
     // Development self-signed leafs and deployments with system-issued leafs are both
     // supported. No HTTP data is sent until this private TLS peer proves the exact leaf.
     agent.createConnection=(_options,done)=>{
-      const peer=connect({host:"127.0.0.1",port:next,minVersion:"TLSv1.3",rejectUnauthorized:false});
+      const peer=connect({host:bridge?.host??"127.0.0.1",port:next,minVersion:"TLSv1.3",rejectUnauthorized:false});
       const timer=setTimeout(()=>failure(new Error("MiBo private worker TLS handshake timed out.")),5_000);
       timer.unref();
       const failure=(error:Error)=>{clearTimeout(timer);peer.destroy();done?.(error,peer);};

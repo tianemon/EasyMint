@@ -1,4 +1,4 @@
-import { SecretInput, savedKeyMask } from "./SecretInput";
+import { KeyStorageHelp, SecretInput, savedKeyMask } from "./SecretInput";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { uiText, useUiLocale } from "../../lib/i18n";
 import { DialogCloseButton } from "../ui/DialogCloseButton";
@@ -24,9 +24,28 @@ export function useVoiceInputConfigured(): boolean {
   return configured;
 }
 
+function useVoiceKeyLength(configured: boolean) {
+  const [length, setLength] = useState<number>();
+  useEffect(() => {
+    const api = window.electronAPI?.voiceInput;
+    if (!configured || !api?.keyLength) { setLength(undefined); return; }
+    let ticket = 0;
+    const refresh = () => {
+      const current = ++ticket;
+      void api.keyLength!().then(n => { if (current === ticket) setLength(n); })
+        .catch(() => { if (current === ticket) setLength(undefined); });
+    };
+    refresh();
+    const off = api.onConfigured?.(refresh);
+    return () => { ticket++; off?.(); };
+  }, [configured]);
+  return length;
+}
+
 export function VoiceInputSettingsDialog({ configured, onClose }: { configured: boolean; onClose: () => void }): JSX.Element {
   useUiLocale();
   const id = useId();
+  const length = useVoiceKeyLength(configured);
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -67,8 +86,10 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
         </div>
         <div className="settings-body px-5 py-4 space-y-2">
           {!configured && reuseAvailable && <DeepSeekKeyReusePrompt className="mb-3" disabled={saving} onConfirm={() => void save()} />}
-          <label htmlFor={id} className="block text-xs font-medium text-text-secondary">DeepSeek API Key</label>
-          <SecretInput id={id} configured={configured} revealSaved={window.electronAPI?.voiceInput?.revealKey} spellCheck={false} autoFocus maxLength={512} disabled={saving}
+          <div className="flex flex-wrap items-center gap-1 text-xs font-medium text-text-secondary">
+            <label htmlFor={id}>DeepSeek API Key</label><KeyStorageHelp name="DeepSeek API Key" />
+          </div>
+          <SecretInput id={id} savedLength={length} configured={configured} revealSaved={window.electronAPI?.voiceInput?.revealKey} spellCheck={false} autoFocus maxLength={512} disabled={saving}
             value={key} onChange={(event) => setKey(event.target.value)} className="em-input w-full h-8 px-2.5 text-sm"
             aria-description={configured ? uiText("voiceInput.replaceKey") : undefined}
             placeholder="sk-…" />
@@ -89,12 +110,17 @@ export function VoiceInputSettingsDialog({ configured, onClose }: { configured: 
 export function VoiceInputSettingsSection(): JSX.Element | null {
   useUiLocale();
   const configured = useVoiceInputConfigured();
+  const length = useVoiceKeyLength(configured);
   const [open, setOpen] = useState(false);
   if (!window.electronAPI?.voiceInput) return null;
   return <section>
     <h3 className="text-sm font-medium text-text-secondary mb-2">{uiText("voiceInput.title")}</h3>
     <div className="bg-surface-alt rounded-[var(--radius-lg)] px-4 py-3 flex items-center justify-between gap-3">
-      <span className="text-xs text-text-secondary">DeepSeek API Key · {configured && savedKeyMask + " "}{uiText(configured ? "voiceInput.configured" : "voiceInput.unconfigured")}</span>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs text-text-secondary">
+        <span>DeepSeek API Key</span><KeyStorageHelp name="DeepSeek API Key" />
+        {configured && !!length && <span className="min-w-0 flex-1 truncate" aria-hidden="true">{savedKeyMask(length)}</span>}
+        <span>{uiText(configured ? "voiceInput.configured" : "voiceInput.unconfigured")}</span>
+      </div>
       <button type="button" className="settings-action shrink-0" onClick={() => setOpen(true)}>{uiText("voiceInput.settings")}</button>
     </div>
     {open && <VoiceInputSettingsDialog configured={configured} onClose={() => setOpen(false)} />}

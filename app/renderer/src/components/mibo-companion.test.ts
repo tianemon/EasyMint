@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MintBotCompanionState, MintBotStyle } from "@shared/mintbot";
 import { petAvatars } from "@shared/mibo-pet";
-import { MiBoAvatar } from "./MiBoAvatar";
+import { MiBoAvatar, MiBoPreview } from "./MiBoAvatar";
 import { MintBotSetup } from "./MintBotSetup";
 import { MiBoSettingsPageContent, MintBotSettings } from "./settings/MintBotSettings";
 import { uiText } from "../lib/i18n";
@@ -140,7 +140,7 @@ it("renders arbitrarily many message portraits without a renderer or a raw path 
   const portraits = [...host.querySelectorAll<HTMLElement>(".mintbot-avatar")];
   expect(portraits).toHaveLength(90);
   expect(new Set(portraits.map(el=>el.style.backgroundImage)).size).toBe(6);
-  expect(portraits.every(el=>el.style.backgroundImage.includes("/mibo-pet/"+el.dataset.avatar+".png"))).toBe(true);
+  expect(portraits.every(el=>el.classList.contains("mintbot-color-portrait") && el.style.backgroundImage.includes("/chat/"+(el.dataset.avatar==="catgirl"?"cat":el.dataset.avatar)+".png"))).toBe(true);
   expect(mount).not.toHaveBeenCalled();
 });
 
@@ -162,6 +162,8 @@ it("uses the selected SVG for the shared portrait, and follows the desktop chara
     await fixture.desktopCompanion.set({enabled:true});
     await fixture.chatAvatar.edit({kind:"follow",enabled:true});
   });
+  expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-color-portrait")?.style.backgroundImage).toContain("/chat/teacher.png");
+  await act(async()=>{await fixture.chatAvatar.edit({kind:"follow-variant",variant:"svg"});});
   expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-avatar")?.style.backgroundImage).toContain("/teacher-open.svg");
   await act(async()=>{await fixture.chatAvatar.edit({kind:"follow",enabled:false});});
   expect(host.querySelector<HTMLElement>(".mintbot-launcher .mintbot-line-portrait")?.style.backgroundImage).toContain("/catgirl-open.svg");
@@ -176,15 +178,15 @@ it("follows live MiBo state on an active preview and ignores a stale snapshot",a
     companionState:()=>snapshot,
     onCompanionChanged:(callback:typeof push)=>{push=callback;return off;},
   });
-  await act(async()=>root.render(createElement(MiBoAvatar,{active:true,style:"teacher",size:24})));
+  await act(async()=>root.render(createElement(MiBoPreview,{followState:true,style:"teacher",className:"mintbot-style-preview"})));
   await vi.dynamicImportSettled();
-  expect(host.querySelector("[data-framing=head] canvas")?.getAttribute("data-rig")).toBe("teacher");
+  expect(host.querySelector("[data-framing=body] canvas")?.getAttribute("data-rig")).toBe("teacher");
   const [first] = mount.mock.results;
   push({generation:"g",phase:"reviewing"});
   release({generation:"g",phase:"idle"});
   await snapshot;
   expect(first!.value.update).toHaveBeenCalledExactlyOnceWith({generation:"g",phase:"reviewing"});
-  await act(async()=>root.render(createElement(MiBoAvatar,{active:false,style:"teacher",size:24})));
+  await act(async()=>root.render(createElement(MiBoAvatar,{style:"teacher",size:24})));
   expect(off).toHaveBeenCalledOnce();
   expect(first!.value).toHaveBeenCalledOnce();
   expect(host.querySelector("canvas")).toBeNull();
@@ -193,7 +195,7 @@ it("follows live MiBo state on an active preview and ignores a stale snapshot",a
 it("restores the initial snapshot silently instead of replaying an earlier completion",async()=>{
   const earlier = {generation:"g",phase:"idle",notice:{sequence:7,outcome:"completed"}} as const;
   Object.assign(window.electronAPI.mintBot,{companionState:async()=>earlier});
-  await act(async()=>root.render(createElement(MiBoAvatar,{active:true,style:"teacher",size:24})));
+  await act(async()=>root.render(createElement(MiBoPreview,{followState:true,style:"teacher",className:"mintbot-style-preview"})));
   await vi.dynamicImportSettled();
   expect(mount.mock.results[0]!.value.update).toHaveBeenCalledExactlyOnceWith(earlier,true);
 });

@@ -24,10 +24,11 @@ import type { Store } from "./store";
 import { getNativeConfig } from "./native-config";
 import { getResourcesDir } from "../utils/paths";
 import { mintBotProfileStore,parseMiBoAppearance } from "./mintbot-profile";
-import { miboConfigureInput, miboLanTarget, isMiBoRenderer, readMiBoDesktopSettings,
+import { defaultMiBoLanPort, miboConfigureInput, miboLanTarget, isMiBoRenderer, readMiBoDesktopSettings,
   saveMiBoDesktopSettings, type MiBoDesktopSettings, type MiBoLanTarget } from "./mibo-desktop-settings";
 import { connectMiBoInvitation, loopback, miboError, miBoFingerprint, parseMiBoAddress, rpcRequest, unlinkMiBoConnection, watchMiBoEvents } from "./mibo-link";
 import { miBoLanAddresses, miBoLanTls } from "./mibo-lan";
+import { RemoteAccess, hasRemote } from "./mibo-remote/controller";
 import { miBoDevice } from "./mibo-device";
 import { miBoLiveCredentials } from "./mibo-live-settings";
 import { registerMiBoLiveDesktop } from "./mibo-live-desktop";
@@ -135,6 +136,9 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   isolatedPreview?: { bundleDirectory: string }, onEnabledChanged?: ()=>void, companion?: {enabled():boolean; receive(result:CompanionResult):void; clear():void;bindVoicePet?():import("./mibo-live-pet-stage").VoiceStage|undefined;petTicket?():import("../../shared/mibo-pet").PetTicket|undefined;performPet?(payload:unknown):boolean;actorEnabled?():boolean;actorState?(s:MintBotCompanionState):void}): SetupController {
   const home = store.getDataDir();
   const localRoot = path.join(home, "mintbot");
+  const remoteAccess = process.platform==="darwin" ? new RemoteAccess(home,
+    path.join(app.isPackaged ? getResourcesDir() : path.resolve(__dirname,"../../../temp/runtime-resources"), "easytier","easytier-core"),
+    ()=>announce("mintbot:devices-changed")) : undefined;
   const savedDownloads=new MiBoSavedDownloads(localRoot);
   setTimeout(()=>{void savedDownloads.recover().catch(()=>{});},30_000).unref();
   const hostStore=miBoDesktopHosts(home),sshSettings=easyMintSshSettings(home);
@@ -585,6 +589,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     state = disconnectedLink(configuration, localHost);
   }
   function stopLocal(after?: Promise<unknown>) {
+    remoteAccess?.close();
     ++localHostGeneration;detachBootWatch?.();localBootStatus=undefined;
     const child = local;
     local = undefined;
@@ -784,7 +789,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if (!existsSync(entry)) return Promise.reject(new Error("当前 EM 安装包缺少 MiBo 运行件。"));
     const version = miBoBuildVersion;
     const args = [entry, "serve", "--root", home, "--bootstrap", "true", "--resources", getResourcesDir(), "--version", version];
-    if (lan && tls) args.push("--host", lan.host, "--port", String(lan.port), "--cert", tls.cert, "--key", tls.key);
+    if (tls) args.push("--host", lan?.host ?? "127.0.0.1", "--port", String(lan?.port ?? 0), "--cert", tls.cert, "--key", tls.key);
     else args.push("--host", "127.0.0.1", "--port", "0");
     // Node's overload for an additional IPC fd loses the three explicit pipe types.
     const child = spawn(process.execPath, args,
@@ -792,11 +797,12 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     local = child;
     child.stdin.on("error",() => {});
     child.on("error",() => {});
-    const ready = connectionData.extend({ miboReady: z.literal(true), url: z.string() });
+    const ready = connectionData.extend({ miboReady: z.literal(true), url: z.string(), privatePort:z.int().min(1).max(65535).optional() });
     let errors = "";
     child.stderr.on("data", data => { errors = (errors + data.toString()).slice(-2500); });
     child.on("exit", () => {
       if (local !== child) return;
+      remoteAccess?.close();
       local = undefined;
       localHost = undefined;
       if (configuration.target?.mode === "local") {
@@ -843,9 +849,12 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
           try {
             const parsed = ready.safeParse(JSON.parse(line));
             if (parsed.success) {
-              const { miboReady: _ready, ...next } = parsed.data;
+              const { miboReady: _ready, privatePort, ...next } = parsed.data;
               const target = { ...next, certificate: tls?.certificate };
-              if (local === child) localHost = target;
+              if (local === child) {
+                localHost = target;
+                remoteAccess?.attach(target,privatePort);
+              }
               done(undefined, target);
               return;
             }
@@ -869,9 +878,11 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       generation === localHostGeneration && (target?.mode === "local" || owner === lifecycle);
     if(!launching)localBootStatus="starting";
     launching ??= (async () => {
-      if (lan && !miBoLanAddresses().includes(lan.host)) throw new Error("请选择这台设备的局域网地址。");
-      const tls = lan && await miBoLanTls(localRoot, lan.host);
-      const next = await startLocal(stillRequested, lan, tls);
+      const remote = remoteAccess && hasRemote(home);
+      const reachableLan = lan && miBoLanAddresses().includes(lan.host) ? lan : undefined;
+      if (lan && !reachableLan && !remote) throw new Error("请选择这台设备的局域网地址。");
+      const tls = reachableLan || remote ? await miBoLanTls(localRoot, reachableLan?.host ?? "127.0.0.1") : undefined;
+      const next = await startLocal(stillRequested, reachableLan, tls);
       if (!stillRequested() || next !== localHost) throw new Error("MiBo 的本机主机启动已取消。");
       const raw = await rpcRequest(next.url, "/status", next.credential, undefined, next.certificate);
       if (!stillRequested() || next !== localHost) throw new Error("MiBo 的本机主机启动已取消。");
@@ -1587,7 +1598,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         const localProjects = identity && grant && { instanceId: identity.instanceId, deviceId: identity.deviceId,
           enabled: grant.read(), commandsEnabled: grant.commands(), filesEnabled: grant.readFiles(), fileFolders:grant.fileFolders(), writeDocuments: !!grant.documentGrant() };
         return { connection: shownLink(), hostUpdate: hostUpdate(), canInvite: canInviteDevice(), localProjects, savedHosts:savedHosts(), ...(canRestartGuard()?{canRestartGuard:true as const}:{}), ...(target?.mode === "local"
-          ? { lan: { host: target.lan?.host, addresses: [...new Set(miBoLanAddresses())] } } : {}) };
+          ? { lan: { host: target.lan?.host, addresses: [...new Set(miBoLanAddresses())] }, remoteAccess:remoteAccess?.snapshot } : {}) };
       }
       case "select-host": {
         if(input.instanceId)return selectRemote(input.instanceId,senderWindow(event));
@@ -1598,6 +1609,30 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
       }
       case "set-paused": {
         await setConnectionPaused(input.paused);
+        break;
+      }
+      case "set-remote-access": {
+        const authorized=()=>configuration.target?.mode==="local" && setupConnection(input.instanceId).deviceId===localHost?.deviceId && state.access?.manage;
+        if(!remoteAccess || !authorized())throw Error("仅本机管理设备可以修改远程访问。");
+        const before=configuration.target;
+        const openLan=input.enabled && !remoteAccess.snapshot.enabled && before?.mode==="local" && !before.lan;
+        if(openLan){
+          const addresses=[...new Set(miBoLanAddresses())];
+          const host=input.host ?? (addresses.length===1 ? addresses[0] : undefined);
+          if(!host || !addresses.includes(host))throw Error("请选择这台设备的局域网地址。");
+          await configureLocalNetwork(host);
+          if(!authorized())throw Error("当前主机已切换，请刷新后再试。");
+        }
+        const prepared=configuration.target;
+        try{
+          await remoteAccess.set(input.instanceId,input.enabled);
+        }catch(error){
+          // Only undo LAN access that this action opened on this same host.
+          if(openLan && configuration.target===prepared && authorized() && !hasRemote(home))
+            await configureLocalNetwork(null);
+          throw error;
+        }
+        announce("mintbot:devices-changed");
         break;
       }
       case "set-lan": {
@@ -1723,7 +1758,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if (connection && state.state !== "offline") await updateStatus();
     if (target !== configuration.target) throw new Error("当前主机已切换，请刷新后再试。");
     if (state.access?.manage === false) throw new Error("请从管理设备调整 MiBo 接入设置。");
-    return switchLocalNetwork(host ? { host, port: target.lan?.port ?? 47779 } : null);
+    return switchLocalNetwork(host ? { host, port: target.lan?.port ?? defaultMiBoLanPort } : null);
   }
 
   async function switchLocalNetwork(requestedLan?: MiBoLanTarget | null) {
@@ -2154,7 +2189,7 @@ export async function createMiBoSetupTool(chooseProvider?: (providerName: string
       lan: { anyOf: [
         { type: "object", properties: { host: { type: "string" }, port: { type: "integer" } }, required: ["host"], additionalProperties: false },
         { type: "null" },
-      ], description: "开启局域网时从 status 的 lanAddresses 选择 host，端口默认 47779。省略时沿用本机已保存的接入设置，null 关闭局域网接入。" },
+      ], description: "开启局域网时从 status 的 lanAddresses 选择 host，端口默认 " + defaultMiBoLanPort + "。省略时沿用本机已保存的接入设置，null 关闭局域网接入。" },
       provider: { type: "string", description: "local 首次初始化或 copy_provider 要复制的本机供应商 ID。省略时使用本机默认供应商。" },
       reuseProvider: { type: "boolean", description: "仅用户明确要求导入时填 true。只添加供应商，不切换默认模型。" },
       server: { type: "object", properties: {

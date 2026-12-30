@@ -453,7 +453,7 @@ export function NativeAiSettings({
         </section>
       )}
       {dialog && (
-        <CustomImageEndpointDialog
+        <CustomImageEndpointDialog host={!!miBoInstance}
           initial={dialog.mode === "edit" ? dialog.endpoint : null}
           providers={miBoInstance ? providers : (currentProviders ?? providers)}
           relay={models.relay?.map((m) => m.model)}

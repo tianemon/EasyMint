@@ -72,7 +72,7 @@ export class MiBoDesktopCompanion {
   private anchors?:Point[];
   private wheelHead?:Point;
   private flight?:ReturnType<typeof overlayFlight>;
-  private screenEffect?:()=>void;
+  private screenEffect?:ReturnType<typeof showScreenPetEffect>;
   private relaying=false;
   private nextThrow=0;
   private demoShown=false;
@@ -275,9 +275,10 @@ export class MiBoDesktopCompanion {
       if(raw===null){this.screenEffect?.();return true;}
       const cue=screenPetCue.safeParse(raw);
       if(!cue.success)return false;
-      this.screenEffect?.();
       try{
-        const effect:{cancel?:()=>void}={};
+        if(this.screenEffect?.enqueue(cue.data))return true;
+        this.screenEffect?.();
+        const effect:{cancel?:ReturnType<typeof showScreenPetEffect>}={};
         let closed=false;
         effect.cancel=showScreenPetEffect(this.options.renderer,this.window!,cue.data,()=>{
           closed=true;

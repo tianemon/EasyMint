@@ -601,7 +601,7 @@ export const ChatInput = memo(function ChatInput({
               <ChatSendButton disabled />
             ) : busy && !dictationPending && !input.trim() && attaches.length === 0 ? (
               // 忙碌且无输入 → 打断按钮；有输入 → 发送按钮（插话打断）
-              <button onClick={onStop} className="stop-btn"><Square fill="currentColor" stroke="none" className="w-4 h-4" aria-hidden="true" /></button>
+              <button type="button" onClick={onStop} className="stop-btn" aria-label={uiText("ui.AgentBar.stop")}><Square fill="currentColor" stroke="none" className="w-4 h-4" aria-hidden="true" /></button>
             ) : (
               <Tooltip tip={<span className="queue-shortcut-tip">
                 {uiText("ui.ChatInput.queueShortcut")}

@@ -15,7 +15,9 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 import {renderArchitecture} from './app/main/services/chat-diagram-renderer';
 
 export function installBridge(platform,screen, goSetup, onPaired) {
-  const current=new URLSearchParams(location.search).get('reference')==='mibo-plugins'?'mac':'win';
+  const networkSample=new URLSearchParams(location.search).get('reference')==='mibo-network';
+  const connectedSample=networkSample||['mibo-pet','mibo-plugins'].includes(new URLSearchParams(location.search).get('reference'));
+  const current=connectedSample?'mac':'win';
   const devices=[{id:'mac',label:'MacBook',platform:'darwin'},{id:'win',label:'Windows 工作站',platform:'win32'}];
   const fileChanges=new Set(), audio=new Set(),voiceChanges=new Set(),changes=new Set(),deviceChanges=new Set();
   const iconChanges=new Set();
@@ -34,11 +36,12 @@ export function installBridge(platform,screen, goSetup, onPaired) {
   let self={id:'demo-mac',name:'示例 MacBook',discoverable:false};
   const defaultIgnore='# 示例迁移忽略项\nnode_modules/\n.git/';let ignore=defaultIgnore;
   const drafts=new Map();
-  let connected=screen!=='mibo'||new URLSearchParams(location.search).get('reference')==='mibo-plugins', projects=[];
+  let connected=connectedSample||screen!=='mibo', projects=[];
   const workspaceFolders = new Map();
   let allowed=false, epoch=0;
   const plugins=pluginSample({samples:new URLSearchParams(location.search).get("reference")==="mibo-plugins",changed:()=>changeView({})});
-  const link={deviceId:current,state:'connected',mode:'remote',address:host,instanceId:'mibo-film',access:{manage:current==='mac'}};
+  const network={lan:{addresses:['192.0.2.8']},remoteAccess:{enabled:false,state:'off'}};
+  const link={deviceId:current,state:'connected',mode:networkSample?'local':'remote',address:networkSample?'https://192.0.2.8:47780':host,instanceId:'mibo-film',access:{manage:current==='mac'}};
   let sshEnabled=false;
   const sshProfiles=[];
   const savedHosts=new Map(connected?[[link.instanceId,{instanceId:link.instanceId,address:host}]]:[]);
@@ -77,9 +80,18 @@ export function installBridge(platform,screen, goSetup, onPaired) {
       markRead:async()=>true, unread:async()=>0,
       // MintBotSetup 用它判断「让 Mint 帮我配置 MiBo」主按钮是否出现（typeof === "function"）
       openSetupChat:async()=>goSetup?.(),
-      devices:async()=>devices.map(device=>({...device,currentClient:device.id===current,online:true,access:{manage:device.id==='win'}})),
+      mobilePairingTarget:async()=>({enabled:true,hosts:['192.0.2.8'],port:47778}),
+      devices:async()=>devices.map(device=>({...device,currentClient:device.id===current,online:true,access:{manage:device.id===(networkSample?'mac':'win')}})),
       deviceSettings:async action=>{
-        if(action.action==='connection')return {connection:connected?link:{state:'unconfigured'},localProjects:local,canInvite:current==='mac',savedHosts:[...savedHosts.values()]};
+        if(networkSample&&action.action==='set-remote-access'){
+          if(action.enabled)network.lan.host??=action.host??network.lan.addresses[0];
+          network.remoteAccess={enabled:action.enabled,state:action.enabled?'ready':'off'};
+          show(deviceChanges);return {status:'done'};
+        }
+        if(networkSample&&action.action==='set-lan'){
+          network.lan.host=action.host;show(deviceChanges);return {status:'done'};
+        }
+        if(action.action==='connection')return {...(networkSample?network:{}),connection:connected?link:{state:'unconfigured'},localProjects:local,canInvite:current==='mac'&&(!networkSample||!!network.lan.host),savedHosts:[...savedHosts.values()]};
         if(action.action==='restart-service'){
           if(!connected||link.state!=='offline'||!link.canRestartService||action.instanceId!==link.instanceId)
             throw new Error('示例主机的守护进程当前不可用');

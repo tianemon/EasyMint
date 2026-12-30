@@ -23,13 +23,19 @@ describe("远程快照 usage", () => {
     const nativeMessage = { role: "assistant", content: [], usage: { input: 12, output: 8, cacheRead: 4, cacheWrite: 2 } };
     const nativeEntry = { type: "assistant", uuid: "a", session_id: "s", message: nativeMessage, parent_tool_use_id: null };
     vi.mocked(getSessionInfo).mockResolvedValue({ sessionId: "s" } as Awaited<ReturnType<typeof getSessionInfo>>);
-    vi.mocked(getSessionMessages).mockResolvedValue([nativeEntry] as Awaited<ReturnType<typeof getSessionMessages>>);
+    const before = appEventBus.currentSequence();
+    vi.mocked(getSessionMessages).mockImplementationOnce(async () => {
+      appEventBus.publish("agent:stream",{sessionId:"s",type:"user_message",details:{source:"mintbot",messageId:"run"}});
+      return [nativeEntry] as Awaited<ReturnType<typeof getSessionMessages>>;
+    });
     const coordinator = new SessionCoordinator(
       { get: () => ({ id: "project-1", path: "/tmp/p", exists: true }) } as unknown as ProjectService,
       { getChatStatus: () => "idle", getThinkingInfo: () => null, peekBufferedStream: () => [] } as unknown as AgentService,
     );
 
     const snapshot = await coordinator.getSessionSnapshot("project-1", "s");
+    expect(snapshot.eventSequence).toBe(before);
+    expect(appEventBus.eventsAfter(snapshot.eventSequence, e=>e.channel==="agent:stream")).toHaveLength(1);
     expect((snapshot.messages[0].message as typeof nativeMessage).usage).toEqual({
       inputTokens: 12, outputTokens: 8, cacheReadTokens: 4, cacheWriteTokens: 2,
     });

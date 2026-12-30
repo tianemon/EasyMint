@@ -1,88 +1,86 @@
-import { useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, ChevronLeft, Monitor, Moon, Palette, Sun, type LucideIcon } from "lucide-react";
-import { paperLooks, paperModes } from "@shared/paper/appearance";
-import { Btn, Dialog, usePaper } from "./common";
-
-const modes = { auto: Monitor, dark: Moon, light: Sun };
-
-export function AppearancePanel({ close }: { close: () => void }) {
-  const { words, appearance, setAppearance } = usePaper();
-  const labels = words.life;
-  return (
-    <Dialog title={labels.look} close={close}>
-      <div className="pp-stack life-preferences">
-        <div className="life-swatches">
-          {paperLooks.map((look) => (
-            <button
-              type="button"
-              key={look}
-              data-sample={look}
-              aria-pressed={appearance.look === look}
-              onClick={() => setAppearance({ ...appearance, look })}
-            >
-              <div className="life-swatch-art" aria-hidden="true">
-                <div />
-                <i />
-                <i />
-                <i />
-              </div>
-              <span>
-                {labels[look]}
-                {look === appearance.look && <Check size={16} aria-hidden="true" />}
-              </span>
-            </button>
-          ))}
-        </div>
-        <div role="group" className="life-tabs" aria-label={labels.display}>
-          {paperModes.map((mode) => {
-            const Icon = modes[mode];
-            return (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={appearance.mode === mode}
-                onClick={() => setAppearance({ ...appearance, mode })}
-              >
-                <Icon size={15} />
-                {labels[mode]}
-              </button>
-            );
-          })}
-        </div>
-        <small>{labels.lookTip}</small>
-        <Btn label={words.done} primary onClick={close} />
-      </div>
-    </Dialog>
-  );
-}
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Ellipsis, ChevronLeft, type LucideIcon } from "lucide-react";
+import { Btn, Dialog, useBack, usePaper } from "./common";
 
 export function BackAction() {
   const { mobile, goBack, words } = usePaper();
   return mobile ? <Btn icon={ChevronLeft} quiet label={words.back} onClick={goBack} /> : null;
 }
 
-export function LifeHeader({ title, next, children }: { title: string; next?: ReactNode; children?: ReactNode }) {
-  const { words, dark, appearance, setAppearance } = usePaper();
-  const [open, show] = useState(false);
+export function LifeHeader({ title, leading, next, children }: { title: string; leading?:ReactNode; next?: ReactNode; children?: ReactNode }) {
   return (
     <header className="pp-row pp-nav life-heading">
       <BackAction />
+      {leading}
       <h1>{title}</h1>
       {next}
       <div className="life-actions">
         {children}
-        <Btn quiet icon={Palette} label={words.life.look} onClick={() => show(true)} />
-        <span className="life-quick-mode">
-          <Btn
-            quiet
-            icon={dark ? Sun : Moon}
-            label={dark ? words.life.light : words.life.dark}
-            onClick={() => setAppearance({ ...appearance, mode: dark ? "light" : "dark" })}
-          />
-        </span>
       </div>
-      {open && <AppearancePanel close={() => show(false)} />}
     </header>
+  );
+}
+
+export function MoreMenu({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
+  const { words } = usePaper();
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="pp-btn pp-quiet" aria-label={words.menu} title={words.menu}
+      aria-haspopup="dialog" aria-expanded={open} disabled={disabled} onClick={() => setOpen(true)}>
+      <Ellipsis size={18} strokeWidth={1.8} aria-hidden="true" />
+    </button>
+    {open && <Dropdown close={() => setOpen(false)}>{children}</Dropdown>}
+  </>;
+}
+
+export function Dropdown({ close, children, point }: { close: () => void; children: ReactNode; point?: { x: number; y: number } }) {
+  const { words } = usePaper();
+  const ref = useRef<HTMLDialogElement>(null);
+  const pressedInside = useRef(false);
+  useBack(() => { close(); return true; });
+  useLayoutEffect(() => {
+    const menu = ref.current!;
+    const trigger = menu.previousElementSibling!;
+    const place = () => {
+      if (point) {
+        const left = Math.max(8, Math.min(point.x, innerWidth - menu.offsetWidth - 8));
+        const top = point.y + 6 + menu.offsetHeight < innerHeight - 8
+          ? point.y + 6 : Math.max(8, point.y - menu.offsetHeight - 6);
+        menu.style.left = left + "px";
+        menu.style.top = top + "px";
+        return;
+      }
+      const box = trigger.getBoundingClientRect();
+      menu.style.right = Math.max(8, innerWidth - box.right) + "px";
+      menu.style.top = box.bottom + 6 + "px";
+      menu.style.maxHeight = Math.max(0, innerHeight - box.bottom - 18) + "px";
+    };
+    menu.showModal();
+    place();
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("resize", place);
+      menu.close();
+    };
+  }, [point]);
+  return (
+    <dialog ref={ref} className="life-dropdown" aria-label={words.menu}
+      onCancel={e => { e.preventDefault(); close(); }}
+      onPointerDownCapture={() => { pressedInside.current = true; }}
+      onContextMenu={e => e.preventDefault()}
+      onClickCapture={e => {
+        // A touch released after the hold may synthesize a click on the new dialog.
+        if (point && e.detail && !pressedInside.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        pressedInside.current = false;
+      }}
+      onClick={e => {
+        if (e.target === e.currentTarget || (e.target as Element).closest("button:enabled")) close();
+      }}>
+      {children}
+    </dialog>
   );
 }
 

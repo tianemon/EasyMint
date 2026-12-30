@@ -1608,6 +1608,7 @@ export function ChatPanel({ searchJump, onSearchJumpHandled, projectPath, projec
           timestamp,
           streaming: true,
           sourceMessageId: messageId,
+          ...(event.details?.source === "mintbot" ? { details: { source: "mintbot" } } : {}),
         }, timestamp);
         if (queued) pendingUserBubbleRef.current.push({ id, ts: timestamp });
         for (let i = pendingImageEntries.length - 1; i >= 0; i--) {

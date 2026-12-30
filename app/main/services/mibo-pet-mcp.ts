@@ -1,6 +1,7 @@
+import {desktopRoutines} from "../../shared/mibo-pet-routines";
 import {z} from "zod";
 import {
-  legacyPetActions,petActions,v2PetActions,petEmotions,isPetEmotion,isPetProp,petCommands,petPresets,petRepertoire,petLayerActions,
+  legacyPetActions,petActions,v2PetActions,petEmotions,isPetEmotion,isPetProp,petCommands,desktopPresets,petPresets,petRepertoire,petLayerActions,
   type PetAvatar,type PetPersona,type PetPerformance,type PetStep,
 } from "../../shared/mibo-pet";
 import {cleanPerformance,petBubble,timingFields,type PetMount} from "./mibo-pet-score";
@@ -19,8 +20,8 @@ export interface PetStage {
 
 const legacy=z.object({action:z.enum([...legacyPetActions,...petPresets])}).strict();
 const advanced=z.object({action:z.enum(petCommands),...timingFields}).strict();
-const expressive=advanced.extend({action:z.enum([...v2PetActions,...petEmotions,...petPresets])});
-const classic=advanced.extend({action:z.enum([...v2PetActions,...petPresets])});
+const expressive=advanced.extend({action:z.enum([...v2PetActions,...petEmotions,...desktopPresets])});
+const classic=advanced.extend({action:z.enum([...v2PetActions,...desktopPresets])});
 const phoneActions=[...petLayerActions,"wait","look_away","look_back"] as const;
 const mobileStep=advanced.extend({action:z.enum([...phoneActions,"greet","peek","high_five"])});
 const clip=z.object({action:z.literal("clip"),clipId:z.string().min(1).max(40)}).strict();
@@ -37,8 +38,9 @@ export function describePerformance(stage:Pick<PetStage,"protocol"|"mount"|"mobi
     name:"mibo_perform",
     description:(stage.mobile?"在本次手机对话中演出，最多一次。预设 greet/peek/high_five 只填 action。可带简短无敏感信息的气泡。":instructions)+(stage.protocol===2?
       " 展开后最多16步30秒。glance 必填 target；仅 wave/offer_hand/blink 有 side。parallel 叠加不同部位的瞬时动作，共用时长；仅瞬时动作支持 intensity 和 repeat，wait 也可 repeat。"+
+      (!stage.mobile?" 还可只填 action 使用 thank_you 致谢、ponder 思考、cheer_on 加油、goodnight 道晚安。durationMs 为单次动作时长，delayMs 只在开头等一次，holdMs 每遍停在关键姿态。":"")+
       (stage.emotions&&!stage.mobile?" angry 皱眉跺脚后转身抱臂，sulk 抱臂生闷气，joy 欢喜，surprise 吃惊。四种动作站立时单独播放，不叠加 parallel，可调 intensity。":"")+
-      (stage.props&&stage.emotions&&!stage.mobile?" 桌面道具独立站立播放，不叠加 parallel：offer_rose 递一枝玫瑰、offer_bouquet 双手捧花、rip_icon 撕纸图标、hammer_crack 敲出裂纹、glass_climb 扒玻璃。均为角色窗口内的特效，不操作桌面或文件。":"")+
+      (stage.props&&stage.emotions&&!stage.mobile?" 桌面道具独立站立播放，不叠加 parallel：offer_rose 递一枝玫瑰、offer_bouquet 双手捧花、rip_icon 撕纸图标、hammer_crack 从身后挥铁锤敲出裂纹、glass_climb 扒玻璃。碎片和裂纹短暂覆盖所在屏幕，不操作桌面或文件。":"")+
       (!stage.mobile&&stage.mount?.clips.size?" 已挂载动作可用 clip+clipId，先查清单。":""):" 展开后最多8步。"),
     parameters:{type:"object",properties:schema.properties,required:["steps"],additionalProperties:false},
   } as const;
@@ -54,7 +56,8 @@ function compile(stage:PetStage,raw:unknown):PetPerformance {
   const plan=input(stage).parse(raw);
   if(plan.steps.some(step=>step.action==="clip")&&stage.mount?.current&&!stage.mount.current())
     throw new Error("动作包已变更，请在新回合中重新选择");
-  const repertoire=petRepertoire(stage.avatar,stage.persona);
+  const modern=stage.protocol===2&&!stage.mobile;
+  const routines=modern?desktopRoutines(stage.avatar,stage.persona):undefined;
   const steps:PetStep[]=[];
   for(const cue of plan.steps) {
     const action=cue.action;
@@ -64,10 +67,15 @@ function compile(stage:PetStage,raw:unknown):PetPerformance {
       steps.push(...mounted);
       continue;
     }
-    const preset=petPresets.find(key=>key===action);
+    const preset=desktopPresets.find(key=>key===action);
     if(preset){
       if(Object.keys(cue).length!==1)throw new Error("预设步骤只接受 action");
-      steps.push(...repertoire[preset].map(verb=>({action:verb})));
+      if(routines)steps.push(...routines[preset]);
+      else{
+        const portable=petPresets.find(key=>key===preset);
+        if(!portable)throw new Error("当前客户端不支持该预设");
+        steps.push(...petRepertoire(stage.avatar,stage.persona)[portable].map(verb=>({action:verb})));
+      }
     }else steps.push({...cue,action:z.enum(petActions).parse(cue.action)});
   }
   if((stage.mobile||stage.protocol!==2||!stage.props||!stage.emotions)&&steps.some(step=>isPetProp(step.action)))
@@ -97,7 +105,10 @@ export async function petServer(stage:PetStage,signal?:AbortSignal) {
     if(stage.deliver&&params.name===capabilityDescription.name){
       z.object({}).strict().parse(params.arguments??{});
       return text(JSON.stringify({avatar:stage.avatar,persona:stage.persona,actions:stage.mobile?phoneActions:stage.protocol===2?(stage.emotions?(stage.props?petActions:[...v2PetActions,...petEmotions]):v2PetActions):legacyPetActions,
-        presets:stage.mobile?{...petRepertoire(stage.avatar,stage.persona),take_seat:undefined}:petRepertoire(stage.avatar,stage.persona),maxExpandedSteps:stage.protocol===2?16:8,maxBubbleLength:48,
+        presets:stage.mobile?{...petRepertoire(stage.avatar,stage.persona),take_seat:undefined}:
+          stage.protocol===2?Object.fromEntries(Object.entries(desktopRoutines(stage.avatar,stage.persona))
+            .map(([id,steps])=>[id,steps.map(step=>step.action)])):petRepertoire(stage.avatar,stage.persona),
+        maxExpandedSteps:stage.protocol===2?16:8,maxBubbleLength:48,
         ...(stage.protocol===2?{parallel:petLayerActions,maxTimelineMs:30_000,
           clipStatus:stage.mount?.state??"empty",clipIds:[...(stage.mount?.clips.keys()??[])]}:{})}));
     }

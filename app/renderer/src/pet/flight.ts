@@ -6,7 +6,7 @@ import {renderScreenPetEffect} from "./screen-effect";
 const tile=document.querySelector("main")!;
 const sample=document.querySelector<HTMLElement>("#sample")!;
 const overlay=window as Window & {miboFlight?:{once:(listener:(flight:Flight)=>void)=>void;effect:(listener:(effect:ScreenPetEffect)=>void)=>void}};
-overlay.miboFlight?.effect(renderScreenPetEffect);
+overlay.miboFlight?.effect(effect=>{renderScreenPetEffect(effect);});
 overlay.miboFlight?.once(f=>{
   if(f.demo){
     sample.querySelector("b")!.textContent=f.demo;
@@ -34,10 +34,11 @@ overlay.miboFlight?.once(f=>{
       if(el.hidden)return;
       const a=flightPoint(f,trail?t-20*(i+1):t<releaseAt?graspAt:releaseAt);
       const r=trail?0:12+age*28,angle=i*Math.PI/2+.18;
-      const opacity=trail?(6-i)*.105:1-age;
+      const opacity=trail?(6-i)*.086:Math.sin(Math.PI*age)**.62;
+      const tilt=trail?Math.atan2(p.y-a.y,p.x-a.x)*180/Math.PI:i*90+age*90;
       el.style.opacity=String(opacity);
       el.style.transform="translate("+(a.x-(trail?6:10)+r*Math.cos(angle))+"px,"+
-        (a.y-(trail?6:10)+r*Math.sin(angle))+"px) scale("+(trail?1-i*.12:1-age*.6)+")";
+        (a.y-(trail?6:10)+r*Math.sin(angle))+"px) rotate("+tilt+"deg) scale("+(trail?1-i*.12:1-age*.6)+")";
     });
     requestAnimationFrame(frame);
   }

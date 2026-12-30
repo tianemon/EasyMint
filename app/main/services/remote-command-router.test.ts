@@ -219,7 +219,7 @@ describe("RemoteCommandRouter · 手机端列全部项目与开窗", () => {
       {} as Electron.BrowserWindow,
     );
     await expect(router.handle("device-1", envelope("capability.models", {})))
-      .resolves.toMatchObject({ features: { projectBrowse: true, sessionView: true } });
+      .resolves.toMatchObject({ features: { projectBrowse: true, sessionView: true, projectCards: true } });
   });
 
   it("keeps mobile presence independent from message subscriptions and supports leaving", async () => {
@@ -374,4 +374,59 @@ it("uses the host model when resuming even for an older phone, but preserves new
   await router.handle("device-1",input);
   await router.handle("device-1",{...input,sessionId:undefined});
   expect(sendMessage.mock.calls.map(call=>[call[2],call[5]])).toEqual([["session-1",undefined],[null,"shared"]]);
+});
+
+it("scopes remote cards to the original session and submits only the host button's current fields", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),"em-remote-cards-"));
+  const {projectPlugins,closeProjectPlugins}=await import("./project-plugins/host");
+  const project={id:"project-1",path:root}, session="session-1";
+  const store={getProjects:()=>[project],getDataDir:()=>path.join(root,"profile")} as unknown as Store;
+  const sendMessage=vi.fn(async(..._args:unknown[])=>({sessionId:session,chatId:"chat"}));
+  const steer=vi.fn(async()=>{});
+  let running=false;
+  const router=new RemoteCommandRouter({
+    getOpenProject:()=>project,requireSession:async()=>({project}),
+  } as unknown as SessionCoordinator,{sendMessage,steer,isSessionRunning:()=>running} as unknown as AgentService,store,{} as Electron.BrowserWindow);
+  const events=vi.fn(),off=appEventBus.subscribe(events);
+  try{
+    const host=projectPlugins(store,root);
+    await host.packages.ready;
+    const {uiId,revision}=host.cards.render(session,{fallback:"选项",root:{type:"column",children:[
+      {type:"checklist",id:"rows",items:[{id:"a",label:"文件 A"}]},
+      {type:"input",id:"private"},
+      {type:"button",title:"交给 Mint",action:"submit",fields:["rows"]},
+    ]}});
+    const call=(action:string,params={},sid=session)=>router.handle("phone",envelope("session.card",{action,uiId,revision,...params},sid));
+    await expect(call("card")).resolves.toMatchObject({version:0,revision});
+    await expect(call("card",{},"other")).rejects.toThrow();
+    await expect(call("install")).rejects.toThrow();
+    await expect(call("select",{version:0,values:{rows:["fake"]}})).rejects.toThrow();
+    await expect(call("select",{version:0,values:{rows:["a"],private:"not sent"}})).resolves.toMatchObject({version:1});
+    expect(events).toHaveBeenCalledWith(expect.objectContaining({channel:"session:card-changed",data:{sessionId:session,uiId}}));
+    await expect(call("submit",{version:0,path:[2]})).rejects.toThrow();
+    await expect(call("submit",{version:1,path:[0]})).rejects.toThrow();
+    await expect(call("submit",{version:1,path:[2],text:"forged"})).rejects.toThrow();
+    await expect(call("act",{version:1,button:"not-installed"})).rejects.toThrow(/完全访问/);
+    expect(sendMessage).not.toHaveBeenCalled();
+    await expect(call("submit",{version:1,path:[2]})).resolves.toEqual({submitted:true});
+    expect(sendMessage.mock.calls[0]![1]).toBe("交给 Mint\n"+JSON.stringify({uiId,revision,selection:{rows:["a"]}}));
+    expect(sendMessage.mock.calls[0]![2]).toBe(session);
+    running=true;
+    await call("submit",{version:1,path:[2]});
+    expect(steer).toHaveBeenCalledOnce();
+    await expect(call("pin",{title:"复核"})).resolves.toMatchObject({pinned:true});
+    await expect(router.handle("phone",envelope("session.card",{action:"card",uiId,revision}),AbortSignal.abort())).rejects.toThrow();
+  }finally{off();await closeProjectPlugins();fs.rmSync(root,{recursive:true,force:true});}
+});
+
+it("only returns paired computer schedule summaries, without prompts, session paths or model configuration", async()=>{
+  const {scheduleSummary}=await import("../../shared/scheduled-tasks");
+  const input={id:"test",revision:2,title:"库存核对",instructions:"private instruction",kind:"agent" as const,
+    state:"active" as const,schedule:{repeat:"daily" as const,time:"09:00",timeZone:"Asia/Shanghai"},
+    nextAt:1234,projectId:"project",model:{id:"model",provider:"provider"}};
+  const router=new RemoteCommandRouter({} as SessionCoordinator,{} as AgentService,{} as Store,
+    {} as Electron.BrowserWindow,undefined,undefined,undefined,()=>[scheduleSummary(input)]);
+  const rows=await router.handle("device-1",envelope("schedule.list",{}));
+  expect(rows).toEqual([{id:input.id,revision:2,title:input.title,kind:"agent",state:"active",schedule:input.schedule,nextAt:1234}]);
+  await expect(createRouter().router.handle("device-1",envelope("schedule.list",{}))).rejects.toThrow("不支持");
 });

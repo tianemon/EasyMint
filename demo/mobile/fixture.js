@@ -13,6 +13,8 @@ let scanned = false,
   messages = [],
   event;
 const instanceId = "demo-" + demoId;
+const profile = {name:"MiBo",style:"energy"};
+if (demo.portraits) publish("assistant","今天想换个形象吗？");
 const stub = () => () => {};
 export const device = {
   version: 1,
@@ -42,6 +44,8 @@ export class RemoteClient {
   }
   close() {}
   async command(op) {
+    if (op === "schedule.list") return [{id:"local-demo",title:"整理周末清单",kind:"reminder",
+      revision:1,state:"active",nextAt:null,schedule:{repeat:"weekly",weekday:5,time:"18:30",timeZone:"Asia/Shanghai"}}];
     if (op === "capability.models")
       return { models: [], features: { projectBrowse: true } };
     if (op === "mibo.pairing") {
@@ -117,10 +121,23 @@ export class MiBoLink {
       protocol: 1,
       state: "connected",
       providerConfigured: true,
-      access: { manage: true, projects: true },
+      ...(demo.portraits && {appearanceStyle:profile.style}),
+      hostRuntime: {deploymentMode:"local",host:{hostname:"Mac"}},
+      remoteAccess: {version:1,enabled:false},
+      access: { manage: !demo.portraits, projects: true },
     };
   }
   async rpc(method, args) {
+    if (demo.portraits && method === "providers") return {current:null,configs:{},revision:"demo"};
+    if (demo.portraits && method === "read-memory") return {file:"",content:"",hash:"demo"};
+    if (demo.portraits && method === "role-settings") return {rules:"",revision:"demo"};
+    if (demo.portraits && method === "profile") return {...profile};
+    if (demo.portraits && method === "save-appearance") {
+      profile.style = args[0].style;
+      sequence++;
+      event?.onEvent({channel:"mintbot:settings-changed"});
+      return profile.style;
+    }
     if(method==="plugins")return plugins(args[0]);
     if(method==="plugin-runtime")return plugins.runtime(args[0]);
     if (method === "set-extension") {
@@ -148,7 +165,7 @@ export class MiBoLink {
       return sentImages.get(args[0]) || [];
     if (method === "view")
       return {
-        profile: { name: "MiBo", style: "energy" },
+        profile: {...profile},
         sequence,
         generation: demoId,
         hasOlder: false,

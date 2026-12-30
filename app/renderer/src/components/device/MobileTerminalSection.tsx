@@ -1,3 +1,4 @@
+import { Toggle } from "../ui/Toggle";
 import { Select } from "../Select";
 import { appText, uiText, useUiLocale } from "../../lib/i18n";
 import { confirmDialog } from "../ui/ConfirmDialog";
@@ -32,20 +33,6 @@ function relativeTime(timestamp: number): string {
   return uiText("ui.DevicePanel.daysAgo", { v0: Math.floor(diff / 86_400_000) });
 }
 
-function Toggle({ checked, onChange, disabled = false }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
-  return (
-    <button
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative w-8 h-4 rounded-full transition-colors overflow-hidden shrink-0 ${checked ? "bg-accent" : "bg-surface-hover"}`}
-      role="switch"
-      aria-checked={checked}
-      aria-label={uiText("ui.MobileWebTab.enableLabel")}
-    >
-      <span className={`absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-surface-elevated shadow transition-all ${checked ? "left-[calc(100%-14px)]" : "left-0.5"}`} />
-    </button>
-  );
-}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? "");
@@ -360,7 +347,7 @@ export function MobileTerminalSection(): JSX.Element {
   return (
     <section className="shrink-0 space-y-2">
       {/* 两条通道：端口与开关放在一起，各管各的（关掉即释放端口） */}
-      <div className="rounded-[var(--radius-lg)] border border-border bg-surface-alt px-3 py-2 space-y-2">
+      <div className="rounded-[var(--radius-lg)] em-panel px-3 py-2 space-y-2">
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <div className="text-xs text-text-primary">{uiText("ui.MobileTerminalSection.appChannel")}</div>
@@ -375,7 +362,7 @@ export function MobileTerminalSection(): JSX.Element {
             </div>
           </div>
           <input
-            className={`w-[64px] px-1.5 py-1 rounded-[var(--radius-lg)] bg-surface border text-center text-[length:var(--text-2xs)] tabular-nums shrink-0 ${appPortError ? "border-danger text-danger" : "border-border text-text-primary"}`}
+            className={`w-[64px] px-1.5 py-1 rounded-[var(--radius-lg)] bg-[var(--surface-inset)] text-center text-[length:var(--text-2xs)] tabular-nums shrink-0 ${appPortError ? "text-danger" : "text-text-primary"}`}
             inputMode="numeric"
             aria-label={`${uiText("ui.MobileTerminalSection.appChannel")} ${uiText("ui.MobileWebTab.portLabel")}`}
             value={appPortInput}
@@ -383,10 +370,9 @@ export function MobileTerminalSection(): JSX.Element {
             onBlur={() => void applyPort("app")}
             onKeyDown={(e) => { if (e.key === "Enter") void applyPort("app"); }}
           />
-          <Toggle checked={appStatus?.enabled ?? false} onChange={() => void toggleAppEnabled()} disabled={!appStatus} />
+          <Toggle ariaLabel={uiText("ui.MobileTerminalSection.appChannel")} checked={appStatus?.enabled ?? false} onChange={() => void toggleAppEnabled()} disabled={!appStatus} />
         </div>
 
-        <div className="h-px bg-divider" />
 
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
@@ -402,7 +388,7 @@ export function MobileTerminalSection(): JSX.Element {
             </div>
           </div>
           <input
-            className={`w-[64px] px-1.5 py-1 rounded-[var(--radius-lg)] bg-surface border text-center text-[length:var(--text-2xs)] tabular-nums shrink-0 ${webPortError ? "border-danger text-danger" : "border-border text-text-primary"}`}
+            className={`w-[64px] px-1.5 py-1 rounded-[var(--radius-lg)] bg-[var(--surface-inset)] text-center text-[length:var(--text-2xs)] tabular-nums shrink-0 ${webPortError ? "text-danger" : "text-text-primary"}`}
             inputMode="numeric"
             aria-label={`${uiText("ui.MobileTerminalSection.webChannel")} ${uiText("ui.MobileWebTab.portLabel")}`}
             value={webPortInput}
@@ -410,7 +396,7 @@ export function MobileTerminalSection(): JSX.Element {
             onBlur={() => void applyPort("web")}
             onKeyDown={(e) => { if (e.key === "Enter") void applyPort("web"); }}
           />
-          <Toggle checked={status?.enabled ?? false} onChange={() => void toggleEnabled()} disabled={!status} />
+          <Toggle ariaLabel={uiText("ui.MobileTerminalSection.webChannel")} checked={status?.enabled ?? false} onChange={() => void toggleEnabled()} disabled={!status} />
         </div>
       </div>
 
@@ -421,20 +407,21 @@ export function MobileTerminalSection(): JSX.Element {
       {status && (
         <>
           {qrStale && (
-            <div className="rounded-[var(--radius-lg)] border border-accent/40 bg-accent-soft px-3 py-2 text-[length:var(--text-11)] text-text-secondary">
+            <div className="rounded-[var(--radius-lg)] bg-accent-soft px-3 py-2 text-[length:var(--text-11)] text-text-secondary">
               {uiText("ui.MobileWebTab.portChangedHint")}
             </div>
           )}
 
           {/* 二维码：默认浏览器，一次只显示一张 220px 大图 */}
-          <div className="rounded-[var(--radius-lg)] border border-border bg-surface px-3 py-3 space-y-2">
+          <div className="rounded-[var(--radius-lg)] em-panel px-3 py-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1 shrink-0">
                 {(["web", "app"] as const).map((kind) => (
                   <button
                     key={kind}
                     type="button"
-                    className={`px-2 py-1 text-[length:var(--text-2xs)] rounded-[var(--radius-lg)] transition-colors ${qrKind === kind ? "bg-accent text-text-inverse" : "bg-surface-hover text-text-secondary"}`}
+                    aria-pressed={qrKind === kind}
+                    className="px-2 py-1 text-[length:var(--text-2xs)] rounded-[var(--radius-lg)] transition-colors text-text-secondary"
                     onClick={() => setQrKind(kind)}
                   >
                     {kind === "web" ? uiText("ui.MobileWebTab.webQrTitle") : uiText("ui.MobileWebTab.appQrTitle")}
@@ -517,7 +504,7 @@ export function MobileTerminalSection(): JSX.Element {
         </div>
         {devices.length === 0 && <div className="text-[length:var(--text-2xs)] text-text-muted px-1">{uiText("ui.MobileWebTab.noDevices")}</div>}
         {devices.map((device) => (
-          <div key={device.id} className="flex items-center gap-2.5 rounded-[var(--radius-lg)] border border-border bg-surface px-3 py-2.5">
+          <div key={device.id} className="flex items-center gap-2.5 rounded-[var(--radius-lg)] em-panel px-3 py-2.5">
             <span className={`w-2 h-2 rounded-full ${device.online ? "bg-success" : "bg-text-muted/40"}`} />
             <div className="min-w-0 flex-1">
               {renaming?.id === device.id ? (
@@ -531,7 +518,7 @@ export function MobileTerminalSection(): JSX.Element {
                     if (e.key === "Enter") void commitRename();
                     if (e.key === "Escape") setRenaming(null);
                   }}
-                  className="w-full px-1.5 py-0.5 rounded-[var(--radius-lg)] bg-surface-alt border border-border text-text-primary text-xs"
+                  className="w-full px-1.5 py-0.5 rounded-[var(--radius-lg)] bg-[var(--surface-inset)] text-text-primary text-xs"
                 />
               ) : (
                 <div className="text-xs text-text-primary truncate">

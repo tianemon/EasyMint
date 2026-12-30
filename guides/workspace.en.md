@@ -36,6 +36,10 @@ During onboarding or under **Settings → General → Native pi settings**, dete
 - Skills, Pi extensions and prompts are optional. Copying extension source does not grant execution approval or install dependencies. Prompts become inactive collaboration modes. EasyMint retains its own permissions and startup tools.
 - You can revise the selection before applying. Review the plan again if files change. Results include the backup location, current model and outstanding issues. File checks do not verify online sign-in or model requests.
 
+### Project cards on mobile
+
+Open the same project chat on a paired phone or mobile web browser. Selections and text fields sync with the computer. Submit sends only the fields assigned to that button to the original chat. Plugin actions use that session’s permissions. The app can pin a card to the desktop project page. Mobile web shows chart values as text. Older hosts show the card’s text summary.
+
 ## Skills, MCP and memory
 
 - Choose professional skills in **Settings → Plugins → Skills**. New installations start with presets and external discovery off. Upgrades keep previous preferences. Restoring defaults preserves skills you installed or created.

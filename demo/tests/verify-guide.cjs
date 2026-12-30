@@ -68,6 +68,12 @@ const base = process.env.EM_DEMO_URL || "http://127.0.0.1:8794/";
         if (scene === "updated")
           await page.locator("[data-demo=updated]").click();
         await child.locator("html[data-demo-scene=" + scene + "]").waitFor();
+        if (scene === "updated") {
+          const rows = child.locator(".msg-in-user");
+          await rows.nth(1).locator(".lucide-forward").waitFor({ state: "attached" });
+          assert.equal(await rows.first().locator(".lucide-forward").count(), 0);
+          assert.doesNotMatch(await rows.nth(1).locator(".msg-bubble-user").textContent(), /MiBo 转发/);
+        }
         await page
           .locator("#demo-player")
           .evaluate((el) =>

@@ -1,3 +1,6 @@
+import {projectContacts,type ContactFrame} from "./screen-effect-score";
+import {clearPreviewEffects,renderScreenPetEffect} from "./screen-effect";
+import {pulse} from "./motion";
 import {petFrames} from "./frame-loop";
 import {DirectionalLight,HemisphereLight,OrthographicCamera,Scene,WebGLRenderer} from "three";
 import {petAvatar,type PetPerformance} from "@shared/mibo-pet";
@@ -10,7 +13,6 @@ import {disposeObject,loadPetRig} from "./rig";
 export function mountPetPreview(container:HTMLElement,style:string,state?:MintBotCompanionState){
   const avatar=petAvatar(style);
   const activity=new PetActivity(avatar);
-  const head=container.dataset.framing==="head";
   const reduced=matchMedia("(prefers-reduced-motion: reduce)");
   let disposed=false;
   let frames:ReturnType<typeof petFrames>|undefined;
@@ -20,15 +22,25 @@ export function mountPetPreview(container:HTMLElement,style:string,state?:MintBo
     if(activity.update(value,performance.now(),snapshot))frames?.wake();
   }
   let queued:PetPerformance|undefined;
+  let prepare:((plan:PetPerformance)=>ContactFrame[])|undefined;
+  let contacts:ContactFrame[]=[],startTime=0;
+  function clearEffects(){
+    clearPreviewEffects(container);
+    contacts=[];
+  }
   function play(plan:PetPerformance){
     if(disposed)return;
     if(container.dataset.pet!=="ready"){queued=plan;return;}
-    activity.perform(plan,performance.now());
+    clearEffects();
+    startTime=performance.now();
+    activity.perform(plan,startTime);
+    if(!reduced.matches)contacts=prepare?.(plan)??[];
     frames?.wake();
   }
   function close(){
     if(disposed)return;
     disposed=true;
+    clearEffects();
     frames?.dispose();
     release?.();
     container.replaceChildren();
@@ -57,19 +69,33 @@ export function mountPetPreview(container:HTMLElement,style:string,state?:MintBo
     const key=new DirectionalLight(0xfff7ed,1.5);
     key.position.set(3,7,8);
     scene.add(rig.stage,new HemisphereLight(0xfffaf8,0xd7dafb,2.4),key);
-    const height=head?7.15:4.94;
-    camera.position.set(0,height,25);
-    camera.lookAt(0,height,0);
+    camera.position.set(0,5.1,25);
+    camera.lookAt(0,5.1,0);
+    let width=1,height=1,framing=-1;
+    function frameCamera(zoomOut:number){
+      if(zoomOut===framing)return;
+      framing=zoomOut;
+      const span=5.46+zoomOut*1.29;
+      camera.position.y=5.1+zoomOut;
+      camera.right=span*Math.max(1,width/height);camera.top=span*Math.max(1,height/width);
+      camera.bottom=-camera.top;camera.left=-camera.right;
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld(true);
+    }
     function resize(){
-      const w=Math.max(1,container.clientWidth),h=Math.max(1,container.clientHeight);
-      const factor=Math.min(2,devicePixelRatio||1,650/Math.max(w,h));
+      width=Math.max(1,container.clientWidth);height=Math.max(1,container.clientHeight);
+      const factor=Math.min(2,devicePixelRatio||1,650/Math.max(width,height));
       renderer.setPixelRatio(factor);
-      renderer.setSize(w,h,false);
-      const span=head?(avatar==="energy"?3.42:2.82):5.3;
-      camera.right=span*Math.max(1,w/h);camera.top=span*Math.max(1,h/w);
-      camera.bottom=-camera.top;camera.left=-camera.right;camera.updateProjectionMatrix();
+      renderer.setSize(width,height,false);
+      framing=-1;frameCamera(0);
       frames?.wake();
     }
+    const wide=(hammer:number,glass:number)=>Math.max(pulse(hammer,0,.245,.78,1),pulse(glass,0,.15,.8,1));
+    prepare=plan=>projectContacts(plan,(pose,kind,second)=>{
+      frameCamera(wide(pose.hammer,pose.glass));
+      rig.animate(pose,0);
+      return rig.screenContact(kind,second)?.project(camera);
+    });
     const observer=new ResizeObserver(resize);
     release=()=>{
       canvas.removeEventListener("webglcontextlost",lost);
@@ -84,8 +110,19 @@ export function mountPetPreview(container:HTMLElement,style:string,state?:MintBo
     resize();observer.observe(container);
     if(queued){play(queued);queued=undefined;}
     function paint(now:number){
-      rig.animate(activity.sample(now),reduced.matches?0:now);
+      const pose=activity.frame(now,reduced.matches);
+      frameCamera(wide(pose.hammer,pose.glass));
+      rig.animate(pose,reduced.matches?0:now);
       renderer.render(scene,camera);
+      if(reduced.matches){clearEffects();return;}
+      while(contacts.length&&contacts[0]!.at<=now-startTime){
+        const event=contacts.shift()!;
+        renderScreenPetEffect({
+          kind:event.kind,start:Date.now()-(now-startTime-event.at),
+          origin:{x:event.origin.x*width,y:event.origin.y*height},
+          radius:event.radius*Math.min(width,height),
+        },container);
+      }
     }
     frames=petFrames(reduced,now=>activity.active(now),paint,()=>30);
     paint(performance.now());

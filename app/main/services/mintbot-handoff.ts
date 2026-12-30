@@ -523,7 +523,7 @@ export class MintBotHandoff {
   }
 
   all(): MintBotTaskRun[] {
-    return this.rows().map(row => ({ ...taskSummary(row), executedModel:row.executedModel, executedThinking:row.executedThinking, trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, muted:row.muted, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId, assignment:row.assignment,
+    return this.rows().map(row => ({ ...taskSummary(row), sessionMode:row.sessionMode, executedModel:row.executedModel, executedThinking:row.executedThinking, trackedSession:row.trackedSession, requiresCommand:row.requiresCommand, verificationTargets:row.verificationTargets, expectedVerificationExit:row.expectedVerificationExit, preparedRole: row.preparedRole, workerSettings: row.workerSettings, reportPath:row.reportPath, finalOnly:row.finalOnly, muted:row.muted, requiresReport:row.requiresReport, workspace: row.workspace, requestId: row.requestId, parentRunId: row.parentRunId, assignment:row.assignment,
       scopeVersion:version(row), followUp: row.followUp, receivedDay: row.receivedDay, followUpDay: row.followUpDay, error: row.error, result: row.result,
       effectiveInstruction: row.entries?.filter(entry => entry.kind === "scope").at(-1)?.text }));
   }
@@ -700,7 +700,7 @@ export class MintBotHandoff {
     const originRequestId=run.requestId ? userOrigin(rows,run.requestId) : previous && currentOrigin(previous,rows);
     const decisions = run.carryDecisions && previous ? carryDecisionState(previous,run.decisionAnswer,assignedBy,originRequestId ?? undefined) : {};
     this.persistRun({ ...taskSummary(run),
-      ...decisions, trackedSession:run.trackedSession, requestId: run.requestId, originRequestId, parentRunId: run.parentRunId,
+      ...decisions, trackedSession:run.trackedSession, sessionMode:run.sessionMode, requestId: run.requestId, originRequestId, parentRunId: run.parentRunId,
       scheduleRunId: this.scheduleOwner(rows, run.requestId),
       ...(assignedBy ? { assignment: { sender: assignedBy, recordedAt: Date.now() } } : {}),
       followUp: run.followUp, receivedDay: run.receivedDay, followUpDay: run.followUpDay, instructionDays:run.instructionDays, noWeb: run.noWeb, reportPath:run.reportPath, requiresReport:run.requiresReport, finalOnly:run.finalOnly ?? previous?.finalOnly, muted: run.muted ?? previous?.muted, workspace: run.workspace, preparedRole: run.preparedRole, workerSettings: run.workerSettings,

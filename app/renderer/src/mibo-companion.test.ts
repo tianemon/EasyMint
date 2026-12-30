@@ -161,18 +161,18 @@ it("right-click wheel uses the same layers and supports keyboard navigation",()=
   expect(doc.activeElement).toBe(doc.querySelector("main"));
   expect(doc.querySelector(".sector.keyboard")).toBeNull();
   doc.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight"}));
-  expect(doc.activeElement?.textContent).toBe("↗Motion");
+  expect(doc.activeElement?.textContent).toBe("Motion");
   expect(doc.querySelectorAll(".sector")[0]?.classList.contains("keyboard")).toBe(true);
   doc.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight"}));
-  expect(doc.activeElement?.textContent).toBe("☺Face");
+  expect(doc.activeElement?.textContent).toBe("Face");
   (doc.activeElement as HTMLButtonElement).click();
   expect(doc.querySelector(".hub")?.textContent).toBe("Face");
-  expect(doc.activeElement?.textContent).toBe("☺️Shy");
+  expect(doc.activeElement?.textContent).toBe("Shy");
   (doc.activeElement as HTMLButtonElement).click();
   expect(assign).toHaveBeenCalledExactlyOnceWith("shy");
 });
 
-it("uses equal clickable annular sectors with inset dividers and dispatches a plain click once",()=>{
+it("uses full-size accessible annular sectors with Lucide icons and dispatches a plain click once",()=>{
   const doc=document.implementation.createHTMLDocument();
   doc.body.innerHTML='<main><strong class="hub"></strong><div class="ring"></div></main>';
   const assign=vi.fn();
@@ -185,8 +185,8 @@ it("uses equal clickable annular sectors with inset dividers and dispatches a pl
   const click=(el:Element)=>el.dispatchEvent(new MouseEvent("click",{detail:1,bubbles:true,cancelable:true}));
   const slices=()=>Array.from(doc.querySelectorAll("path.sector"));
   const labels=()=>Array.from(doc.querySelectorAll("button"),b=>b.textContent);
-  expect(labels()).toEqual(["↗Motion","☺Face","✧Props"]);
-  expect(doc.querySelectorAll(".boundaries path")).toHaveLength(3);
+  expect(labels()).toEqual(["Motion","Face","Props"]);
+  expect(doc.querySelectorAll(".item svg use")).toHaveLength(3);
   expect(slices().map(p=>p.getAttribute("d")?.match(/A132 132/g)?.length)).toEqual([1,1,1]);
   const face=slices()[1]!;
   expect(doc.querySelector(".slices")?.hasAttribute("data-pointer")).toBe(false);
@@ -198,10 +198,8 @@ it("uses equal clickable annular sectors with inset dividers and dispatches a pl
   expect(slices()).toHaveLength(8);
   expect(doc.querySelector(".sector.keyboard")).toBeNull();
   expect(doc.querySelector(".slices")?.hasAttribute("data-pointer")).toBe(false);
-  const divider=doc.querySelector(".boundaries path")!.getAttribute("d")!;
-  const [x1,y1,x2,y2]=divider.match(/[\d.]+/g)!.map(Number);
-  expect(Math.hypot(x1!-132,y1!-132)).toBeCloseTo(59,2);
-  expect(Math.hypot(x2!-132,y2!-132)).toBeCloseTo(124,2);
+  expect(doc.querySelectorAll(".item svg use")[1]!.getAttribute("href")).toBe("#pet-shy");
+  expect(slices().every(s=>s.getAttribute("d")?.includes("A51 51"))).toBe(true);
   const shy=slices()[1]!;
   click(shy);click(shy);
   expect(assign).toHaveBeenCalledExactlyOnceWith("shy");

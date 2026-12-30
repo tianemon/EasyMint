@@ -152,6 +152,20 @@ describe("message footer", () => {
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
+  it("keeps MiBo attribution outside the copied text and never infers it from a quoted label", async () => {
+    const text = "MiBo 转发：检查本次修改";
+    const [direct, forwarded] = mapSessionMessages([
+      { type: "user", uuid: "one", message: { content: text } },
+      { type: "user", uuid: "two", message: { content: text, details: { source: "mintbot", messageId: "run-id" } } },
+    ]);
+    expect(forwarded).toMatchObject({ sourceMessageId: "run-id", text });
+    for (const msg of [direct!, forwarded!]) {
+      await act(async () => root.render(createElement(UserBubble, { msg, actions: { text, sid: "one", visible: false } })));
+      expect(container.querySelector(".msg-bubble-user")?.textContent.trimEnd()).toBe(text);
+      expect(container.querySelector(".lucide-forward") !== null).toBe(msg === forwarded);
+    }
+  });
+
   it("shows and hides the user time together with the actions, and enables edit on focus", async () => {
     const edit = vi.fn();
     const msg: ChatMessage = { id: 1, role: "user", text: "短", timestamp: sent, entryId: "user" };

@@ -82,6 +82,7 @@ function toolContentText(content: unknown): string {
 
 export interface ChatMessage {
   id: number;
+  sourceMessageId?: string;
   role: "user" | "ai";
   /** 磁盘 uuid(若有):SubagentProcessView 用它做稳定 React key(重载不重复) */
   keyId?: string;
@@ -262,6 +263,8 @@ export function mapSessionMessages(msgs: Array<{ type: string; uuid?: string; me
           ...(knownTs === undefined ? { timestampUnavailable: true } : {}),
           // 系统消息结构身份(custom_message 条目):前端按 customType/kind 渲染
           customType: msgObj.customType, details: msgObj.details,
+          ...(msgObj.details?.source === "mintbot" && typeof msgObj.details.messageId === "string"
+            ? { sourceMessageId: msgObj.details.messageId } : {}),
           // 被「单条移出上下文」摘掉的历史消息：条目还在分支上，标出来并给恢复入口（见 contextEditAction）。
           // 条件展开而不是赋 undefined——本文件的约定是「没这回事就不落字段」（与 chat-store 的 asLive 同一手法）
           ...(m.out_of_context ? { outOfContext: true, contextDropped: true } : {}),

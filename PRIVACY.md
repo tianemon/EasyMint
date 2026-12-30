@@ -88,6 +88,8 @@ domain allow-list in the standard permission mode.
 
 #### 2.7 MiBo host and paired devices (optional)
 
+Remote access for a locally hosted MiBo is off by default. If enabled, the Mac consults the community directory at info.qtet.cn and the paired endpoints use EasyTier for peer discovery, direct connectivity and free relay fallback. The directory, discovery services and relays can observe network metadata such as IP addresses, traffic volume or connection times. MiBo requests remain TLS-encrypted to your Mac. A separate network secret is stored with the host pairing database and in Android secure storage. Your devices are not offered as relays for other networks. Turning off remote access closes the host tunnels. Removing a paired device revokes its credential and removes its host-side remote network key.
+
 When MiBo runs on another computer or server, messages and attachments you send go to that host.
 MiBo's model requests are made from the host to its configured provider. If you choose to reuse a
 local provider, its settings and API key are copied to the host. Paired computers have separate controls for registered projects and computer operations. Enabling computer operations lets MiBo run sandboxed commands on that computer; those commands can read ordinary files and environment variables beyond the directories allowed for sending files back to chat.
@@ -229,6 +231,8 @@ AES-256-GCM 加密，电脑不会把项目绝对路径或 API 密钥发给手机
 标准模式下的出网按**域名白名单**放行。
 
 #### 2.7 MiBo 主机与配对设备（可选）
+
+本机托管的「远程访问」默认关闭。开启后 Mac 会访问 info.qtet.cn 社区节点目录，配对设备通过 EasyTier 发现彼此、尝试直连，必要时使用免费中继。目录、网络发现服务和中继可能获知 IP 地址、流量规模或通信时间等网络信息。MiBo 请求通过 TLS 加密到你的 Mac。每台手机的独立网络密钥保存在主机配对数据库和 Android 安全存储中。设备不为其他网络转发流量。关闭远程访问会关闭主机隧道，解除设备配对会撤销凭证并清除主机侧对应的网络密钥。
 
 笔记、手账、修订和关联文件保存在所选 MiBo 主机。个人配对客户端会保存离线编辑副本，按需下载文件原件。清空聊天后，笔记和手账仍会保留。启用笔记扩展后，MiBo 可通过配置的模型查阅和修改回收站外的所有笔记。主动提交的文字按选择进入私聊或定时计划。请 MiBo 绘制手账时，文字模型会收到所选留言、页面布局和配色，勾选附上纸面文字后也会收到对应文字。
 

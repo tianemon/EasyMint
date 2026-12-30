@@ -8,7 +8,7 @@ import { isLocalNetworkHost } from "./system-proxy";
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { hasWebFetchKey, WEB_ACCESS_PROVIDER_NAMES } from "../../shared/web-access";
+import { hasWebFetchKey, WEB_ACCESS_PROVIDER_NAMES, WEB_ACCESS_PROVIDERS, WEB_KEY_URLS, type WebAccessProvider } from "../../shared/web-access";
 import { emHome } from "../utils/paths";
 import { readWebAccessSettings } from "./em-settings-schema";
 import { searchProvider, type WebSearchOutcome } from "./web-search-providers";
@@ -26,9 +26,31 @@ function readEmSettings(): Record<string, unknown> {
   } catch { return {}; }
 }
 
+// Credential readiness for restricted channels. Personal sessions can call
+// the tool even without credentials, to receive configuration instructions.
 export function isToolEnabled(name: "webFetch" | "webSearch"): boolean {
   const settings = readWebAccessSettings(readEmSettings());
   return name === "webFetch" ? hasWebFetchKey(settings) : Boolean(settings.keys[settings.provider]);
+}
+
+// Availability of credentials is separate from tool registration. Explicitly disabling
+// page extraction still removes it from the catalog and stops already-bound calls.
+export function webFetchSelected(): boolean {
+  return readWebAccessSettings(readEmSettings()).fetchProvider !== "off";
+}
+
+function missingWebKey(provider: WebAccessProvider, action: "联网搜索" | "网页抓取"): string {
+  const service = WEB_ACCESS_PROVIDER_NAMES[provider];
+  const paths = webSettingsRoot !== undefined
+    ? ["电脑：设置 → MiBo → 模型与工具 → 联网服务", "手机：MiBo 设置 → 服务配置 → 联网服务"]
+    : ["电脑：设置 → EasyMint → 模型 → 模型能力增强 → 联网能力"];
+  return [
+    `${service} API Key 未配置，本次${action}未发出请求。请将配置路径和以下四个申请入口一起告知用户。`,
+    ...paths,
+    `在设置中填写并保存 ${service} 的 API Key 后即可重试。不要在聊天中发送密钥。`,
+    "也可以选择其他供应商，保存对应密钥并切换服务。百度千帆仅支持搜索。",
+    ...WEB_ACCESS_PROVIDERS.map(id => `${WEB_ACCESS_PROVIDER_NAMES[id]}：${WEB_KEY_URLS[id]}`),
+  ].join("\n");
 }
 
 function requestSignal(signal?: AbortSignal): AbortSignal {
@@ -132,8 +154,7 @@ export async function webFetch(args: { url: string; offset?: number; revision?: 
   }
   if (fetchProvider === "off") throw new Error("网页抓取已关闭。");
   const key = keys[fetchProvider];
-  const providerName = WEB_ACCESS_PROVIDER_NAMES[fetchProvider];
-  if (!key) throw new Error(`${providerName} 网页抓取服务未配置。`);
+  if (!key) throw new Error(missingWebKey(fetchProvider, "网页抓取"));
 
   if (fetchProvider === "deepseek" || fetchProvider === "doubao") {
     const url = URL.parse(args.url);
@@ -144,7 +165,7 @@ export async function webFetch(args: { url: string; offset?: number; revision?: 
     const page = fetchProvider === "doubao"
       ? await fetchDoubaoPage(key, args.url, signal)
       : await fetchDeepSeekPage(key, args.url, signal);
-    if (!page.content?.trim()) throw new Error(`${providerName} 未取得网页正文。`);
+    if (!page.content?.trim()) throw new Error(`${WEB_ACCESS_PROVIDER_NAMES[fetchProvider]} 未取得网页正文。`);
     return formatFetchedPage(args.url, page.title, page.content, args.offset, args.revision,args.maxChars);
   }
 
@@ -190,5 +211,7 @@ export async function webSearch(args: { query: string; max_results?: number }, s
   const query = typeof args.query === "string" ? args.query.trim() : "";
   const maxResults = args.max_results ?? 5;
   if(!Number.isSafeInteger(maxResults)||maxResults<1)return {provider,error:"返回条数须为正整数。"};
+  signal?.throwIfAborted();
+  if (!keys[provider]) return { provider, error: missingWebKey(provider, "联网搜索") };
   return searchProvider(provider, keys[provider], query, maxResults, signal);
 }

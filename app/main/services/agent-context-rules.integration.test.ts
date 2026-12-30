@@ -53,6 +53,49 @@ async function setup(files: Record<string, string> = {}) {
 
 // Production create/resume + real SDK transport; scripted provider proves delivery, not model judgment.
 describe("delivery rules in production sessions", () => {
+  it("refreshes direct tools on the first request of a resumed project, even after removal", async () => {
+    const env = await setup();
+    const { createWebTools } = await import("./builtin-mcp");
+    const { getCurrentTools } = await import("@earendil-works/pi-ai");
+    const tools = await createWebTools();
+    const names = tools.map(t => t.name);
+    expect(names).toEqual(expect.arrayContaining(["web_search","web_fetch"]));
+    let file: string | undefined;
+    let firstRequest: string[] | undefined;
+    for (const available of [true,false,true]) {
+      const options = { ...env.opts, permissionMode:"standard", deliveryMode:"conversation" as const,
+        canUseTool:async()=>({behavior:"allow" as const}), extraTools:available ? tools : [] };
+      const session: AgentSession = file
+        ? await resumePiSession({...options, resumeSessionFile:file})
+        : await createPiSession(options);
+      sessions.push(session);
+      file = session.sessionFile!;
+      let sent: string[] = [];
+      env.faux.setResponses([ctx=>{
+        sent=getCurrentTools(ctx.messages.filter(m=>m.role==="system")).map(t=>t.name);
+        return fauxAssistantMessage("已核对");
+      }]);
+      await session.prompt("目前能查公开资料吗？");
+      for(const name of names) expect(sent.filter(n=>n===name)).toHaveLength(available ? 1 : 0);
+      if (available) {
+        // getAllTools also lists inactive SDK tools (e.g. PowerShell on macOS).
+        // Compare against the entire request of a fresh session on this platform.
+        if (firstRequest) expect([...sent].sort()).toEqual([...firstRequest].sort());
+        else firstRequest = sent;
+        expect(sent).toEqual(expect.arrayContaining(["read","edit","write","grep","ls","find","web_search","web_fetch"]));
+        let receipt = "";
+        env.faux.setResponses([
+          fauxAssistantMessage(fauxToolCall("web_search",{query:"公开资料"}),{stopReason:"toolUse"}),
+          ctx=>{receipt=JSON.stringify(ctx.messages.at(-1));return fauxAssistantMessage("需要配置密钥");},
+        ]);
+        await session.prompt("请帮我查一下公开资料");
+        expect(receipt).toContain("Tavily API Key 未配置");
+        expect(receipt).toContain("https://app.tavily.com/home");
+      }
+      await disposePiSession(sessions.pop()!);
+    }
+  },15000);
+
   it("sends only the new delegation schema and keeps its invocation rules out of the system prompt", async () => {
     const env = await setup();
     const { AgentService } = await import("./agent-service");

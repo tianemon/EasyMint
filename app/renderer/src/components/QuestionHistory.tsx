@@ -177,7 +177,7 @@ export function QuestionHistory({ sessionId, messages, onJump, showSubagents }: 
                   {/* 容器 onMouseDown 强制聚焦:输入框命中区域异常(用户环境实测点击占位符位置无反应)时,
                   容器内任意位置点击都能聚焦——不依赖 input 盒子位置 */}
                   <div
-                    className="relative h-10 rounded-[var(--radius-lg)] border border-border/60 bg-surface/70 overflow-hidden"
+                    className="relative h-10 rounded-[var(--radius-lg)] bg-[var(--surface-inset)] focus-within:bg-[var(--surface-focus)] overflow-hidden"
                     onMouseDown={() => inputRef.current?.focus()}
                   >
                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" aria-hidden="true" />

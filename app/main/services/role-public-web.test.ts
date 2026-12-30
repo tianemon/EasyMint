@@ -149,7 +149,7 @@ describe("Doubao page extraction", () => {
     new Store(dir).updateWebAccessSettings({ action: "saveKey", provider: "doubao", key: "" });
     expect(isToolEnabled("webSearch")).toBe(true);
     expect(isToolEnabled("webFetch")).toBe(false);
-    await expect(webFetch({ url })).rejects.toThrow("火山豆包 网页抓取服务未配置");
+    await expect(webFetch({ url })).rejects.toThrow("火山豆包 API Key 未配置");
     expect(request).not.toHaveBeenCalled();
   });
 

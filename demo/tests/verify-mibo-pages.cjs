@@ -41,7 +41,9 @@ const assert=require("node:assert/strict");
     await button("返回",dialog).click();
     await dialog.waitFor({state:"detached"});
     await button("更多",page.locator(".mintbot-header")).click();
-    assert.equal(await page.locator(".mibo-feature-tile").count(),6);
+    assert.equal(await page.locator(".mibo-feature-tile").count(),7);
+    assert(await page.locator(".mibo-feature-tile").evaluateAll(items=>items.every(item=>
+      getComputedStyle(item.querySelector("svg")).color===getComputedStyle(item).color)));
     await button("单位换算").hover();
     if(process.env.MIBO_PREVIEW)await page.screenshot({path:process.env.MIBO_PREVIEW+"/grid-"+width+".png"});
     await button("单位换算").click();

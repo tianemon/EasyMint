@@ -28,6 +28,6 @@ export function useMiBoChatAvatar(){
 }
 export type ChatPortrait = {kind:"appearance";id:PetAvatar;vector:boolean}|{kind:"preset"|"svg";id:PetAvatar}|{kind:"upload";image:string};
 export function resolveChatPortrait(prefs:MiBoChatAvatarPreferences,desktop:MiBoDesktopCompanionPreferences|undefined,style:MintBotStyle|undefined):ChatPortrait {
-  if(desktop?.enabled&&prefs.followAppearance)return {kind:"appearance",vector:prefs.variant==="svg",id:petAvatar(style??desktop.style)};
+  if(desktop?.enabled&&prefs.followAppearance)return {kind:"appearance",vector:prefs.followVariant==="svg",id:petAvatar(style??desktop.style)};
   return prefs.selected==="custom"&&prefs.custom ?{kind:"upload",image:prefs.custom}:{kind:prefs.variant==="svg"?"svg":"preset",id:prefs.selected==="custom"?"maid":prefs.selected};
 }

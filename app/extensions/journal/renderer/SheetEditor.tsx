@@ -10,7 +10,6 @@ import {
   ChevronRight,
   Copy,
   Download,
-  Ellipsis,
   Eye,
   Group,
   Heart,
@@ -51,10 +50,12 @@ import {
   useJobs,
   usePaper,
 } from "../../../renderer/src/components/paper/common";
-import { BackAction, LifeHeader, LifeDock } from "../../../renderer/src/components/paper/Life";
+import { BackAction, LifeHeader, MoreMenu, LifeDock } from "../../../renderer/src/components/paper/Life";
 import { PageLayouts, Studio } from "./Studio";
 import { exportArt } from "./Artwork";
 import { Canvas, type Mode } from "./Canvas";
+import { layerName, templateLabel, titleId } from "./template-labels";
+import { darkPaper, fitText, openWritingSpace } from "./templates";
 import { Background, DrawBar, Layers, MarkEditor, Materials, Properties } from "./JournalTools";
 import { copyLayer, groupOf, overlaps, proofLayer, readyLayer, splitGroup, targetChanged } from "./geometry";
 
@@ -67,27 +68,30 @@ type Panel =
   | "materials"
   | "layers"
   | "comments"
-  | "options"
   | "name"
   | "collect"
   | "delete";
 export function SheetEditor({
   item,
   bookName,
+  recycle,
   shelf,
   exit,
   move,
   position,
   count,
+  addPage,
   cover,
 }: {
   item: PaperItem;
   bookName: string;
+  recycle: () => void;
   shelf: () => void;
   exit: () => void;
   move: (by: number) => void;
   position: number;
   count: number;
+  addPage: () => void;
   cover: () => void;
 }) {
   const { words: w, port, view, saveFile, showError } = usePaper();
@@ -174,7 +178,15 @@ export function SheetEditor({
       showError(w.stale);
       return;
     }
-    change(current.current.layers.map((l) => (l.id === value.id ? value : l)));
+    const syncTitle=source?.kind==="text" && templateLabel(source)===titleId && source.text===current.current.title;
+    commit({...current.current, title:syncTitle?value.text??"":current.current.title,
+      layers:current.current.layers.map(l=>l.id===value.id?value:l)});
+  }
+  function addText() {
+    const slot=openWritingSpace(sheet,w);
+    const layer=slot??readyLayer("text",sheet,w);
+    if(!slot&&darkPaper(sheet.color))layer.ink="#FFF4DA";
+    setProperty(layer);
   }
   function remove() {
     if (locked) return;
@@ -337,7 +349,58 @@ export function SheetEditor({
           <LifeHeader title={w.journal}>
             <Btn icon={BookOpen} label={w.life.browse} quiet onClick={shelf} />
             <Btn icon={Share2} label={w.png} quiet disabled={busy} onClick={() => void savePNG()} />
-            <Btn icon={Ellipsis} label={w.menu} quiet onClick={() => setPanel("options")} />
+            <MoreMenu>
+              <Btn
+                icon={Eye}
+                label={w.preview}
+                onClick={() => {
+                  pick();
+                  close();
+                  setClean(true);
+                }}
+              >
+                {w.preview}
+              </Btn>
+              <Btn icon={LayersIcon} label={w.layers} onClick={() => setPanel("layers")}>
+                {w.layers}
+              </Btn>
+              <Btn
+                icon={PenLine}
+                label={w.sketch}
+                onClick={() => {
+                  close();
+                  select([]);
+                  setMode("pen");
+                }}
+              >
+                {w.sketch}
+              </Btn>
+              {!!sheet.annotations.length && (
+                <Btn icon={MessageSquare} label={w.draw} onClick={() => showComments()}>
+                  {w.draw}
+                </Btn>
+              )}
+              <Btn icon={Pencil} label={w.pageTitle} onClick={() => setPanel("name")}>
+                {w.pageTitle}
+              </Btn>
+              <Btn icon={Palette} label={w.paper} onClick={() => setPanel("paper")}>
+                {w.paper}
+              </Btn>
+              <Btn
+                icon={Eye}
+                label={w.cover}
+                onClick={() => {
+                  cover();
+                  close();
+                }}
+              >
+                {w.cover}
+              </Btn>
+              <Btn icon={Trash2} label={w.recycle} onClick={recycle}>{w.recycle}</Btn>
+              <Btn icon={Trash2} label={w.delete} onClick={() => setPanel("delete")}>
+                {w.delete}
+              </Btn>
+            </MoreMenu>
           </LifeHeader>
           <div className="pp-row journal-detail">
             <button type="button" aria-label={w.life.notebook} onClick={exit}>
@@ -573,17 +636,13 @@ export function SheetEditor({
                     </button>
                   ))}
                 </div>
-                <Btn
-                  icon={ChevronRight}
-                  quiet
-                  label={w.next}
-                  disabled={position === count - 1}
-                  onClick={() => move(1)}
-                />
+                {position === count - 1 ?
+                  <Btn icon={Plus} label={w.newSheet} quiet onClick={addPage}/> :
+                  <Btn icon={ChevronRight} quiet label={w.next} onClick={() => move(1)}/>}
               </div>
               <div className="journal-actions">
                 <div className="pp-toolbar pp-bottom-tools journal-rack">
-                  <Btn icon={Type} label={w.text} onClick={() => setProperty(readyLayer("text", sheet, w))}>
+                  <Btn icon={Type} label={w.text} onClick={addText}>
                     {w.text}
                   </Btn>
                   <Btn icon={Sticker} label={w.materials} onClick={() => setPanel("materials")}>
@@ -624,8 +683,9 @@ export function SheetEditor({
         <PageLayouts
           sheet={sheet}
           close={close}
-          add={(layers) => {
-            change([...layers, ...current.current.layers], current.current);
+          add={(page) => {
+            if (!same(sheet, current.current)) return showError(w.stale);
+            commit(page);
             pick();
             close();
           }}
@@ -646,68 +706,15 @@ export function SheetEditor({
           inspire={(message) => editMark({ id: uid(), message, x: 0, y: 0, w: sheet.width, h: sheet.height })}
         />
       )}
-      {panel === "options" && (
-        <Dialog title={w.editPage} close={close}>
-          <div className="pp-stack">
-            <Btn
-              icon={Eye}
-              label={w.preview}
-              onClick={() => {
-                pick();
-                close();
-                setClean(true);
-              }}
-            >
-              {w.preview}
-            </Btn>
-            <Btn icon={LayersIcon} label={w.layers} onClick={() => setPanel("layers")}>
-              {w.layers}
-            </Btn>
-            <Btn
-              icon={PenLine}
-              label={w.sketch}
-              onClick={() => {
-                close();
-                select([]);
-                setMode("pen");
-              }}
-            >
-              {w.sketch}
-            </Btn>
-            {!!sheet.annotations.length && (
-              <Btn icon={MessageSquare} label={w.draw} onClick={() => showComments()}>
-                {w.draw}
-              </Btn>
-            )}
-            <Btn icon={Pencil} label={w.pageTitle} onClick={() => setPanel("name")}>
-              {w.pageTitle}
-            </Btn>
-            <Btn icon={Palette} label={w.paper} onClick={() => setPanel("paper")}>
-              {w.paper}
-            </Btn>
-            <Btn
-              icon={Eye}
-              label={w.cover}
-              onClick={() => {
-                cover();
-                close();
-              }}
-            >
-              {w.cover}
-            </Btn>
-            <Sync item={item} />
-            <Btn icon={Trash2} label={w.delete} onClick={() => setPanel("delete")}>
-              {w.delete}
-            </Btn>
-          </div>
-        </Dialog>
-      )}
+
       {panel === "name" && (
         <EditField
           label={w.pageTitle}
           value={sheet.title}
           close={close}
-          onSave={(title) => commit({ ...sheet, title })}
+          onSave={(title) => commit({ ...sheet, title, layers:sheet.layers.map(l=>
+            l.kind==="text" && !l.locked && templateLabel(l)===titleId && l.text===sheet.title
+              ? {...l,text:title,size:fitText(title,l,l.size??48)} : l) })}
         />
       )}
       {panel === "delete" && (
@@ -726,7 +733,7 @@ export function SheetEditor({
       {panel === "collect" && selected && (
         <EditField
           label={w.collect}
-          value={selected.label || selected.text || w[selected.kind]}
+          value={layerName(selected,w)}
           close={close}
           onSave={(title) =>
             void port

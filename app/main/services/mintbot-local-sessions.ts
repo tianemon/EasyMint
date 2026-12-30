@@ -129,7 +129,7 @@ type SendInput = Parameters<MintBotProjectSessions["send"]>[0];
 function existingSubmission(ledger: MintBotHandoff, request: SendInput) {
   const saved = ledger.all().find(task => task.runId === request.operationId);
   if (saved && (saved.kind !== "session" || saved.requestId !== request.requestId || saved.projectId !== request.projectId ||
-      saved.sessionId !== request.sessionId || saved.instruction !== request.instruction ||
+      saved.sessionId !== request.sessionId || (saved.sessionMode ?? "followUp") !== (request.mode ?? "followUp") || saved.instruction !== request.instruction ||
       (request.workspaceId !== undefined && saved.workspace?.directoryId !== request.workspaceId))) {
     throw new Error("代发操作已绑定其他内容。");
   }
@@ -140,6 +140,7 @@ function existingSubmission(ledger: MintBotHandoff, request: SendInput) {
 async function submitLocalSessionMessage(host: LocalSessionHost, request: SendInput, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!host.active()) throw new Error("原对话已停用。");
+  if (request.mode === "steer") await host.waitEnabled(signal);
   const previous = existingSubmission(host.ledger, request);
   if (previous) return previous;
   const target = localSessionTarget(host.projects, request.projectId, request.workspaceId);
@@ -161,13 +162,26 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
   }
   const mode = () => normalizePermissionMode(readCache(sessionId)?.permissionMode ?? host.store.getSettings().chatPermissionMode);
   const granted = mode();
-  const task:MintBotTaskRun = {id:prior?.id ?? request.operationId,runId:request.operationId,revision:(prior?.revision ?? 0)+1,kind:"session",trackedSession:true,
+  const busy = host.agents.getBusyState(sessionId);
+  const steering = request.mode === "steer" && busy.running;
+  const task:MintBotTaskRun = {sessionMode:request.mode,id:prior?.id ?? request.operationId,runId:request.operationId,revision:(prior?.revision ?? 0)+1,kind:"session",trackedSession:true,
     projectId:target.project.id,projectName:target.project.name,sessionId,requestId:request.requestId,
     title:request.title || journal.title || request.instruction.slice(0,80),instruction:request.instruction,
     workspace:{cwd:target.cwd,directoryId:target.directoryId,permissionMode:granted,permissionSessionId:sessionId},
     parentRunId:prior?.runId,finalOnly:request.finalOnly ?? prior?.finalOnly,muted:request.muted ?? prior?.muted,
-    state:host.pool.busy(slot)||host.agents.getBusyState(sessionId).busy?"queued":"recorded"};
+    state:!steering && (host.pool.busy(slot)||busy.busy)?"queued":"recorded"};
   host.ledger.record(task);
+  if (steering) {
+    // Bypass the per-session follow-up queue only for a live SDK turn.
+    try {
+      host.agents.observeCurrentTurn(target.project.path,sessionId,
+        attachProjectTurn(task,host.ledger,host.turns,host.changed,"steer"));
+      return host.ledger.all().find(row=>row.runId===task.runId)!;
+    } catch (error) {
+      host.ledger.transition({runId:task.runId,state:"failed",error:error instanceof Error?error.message:String(error)});
+      throw error;
+    }
+  }
   const submission = new AbortController();
   host.submissions.set(task.runId,submission);
   function check() {
@@ -205,8 +219,6 @@ async function submitLocalSessionMessage(host: LocalSessionHost, request: SendIn
       if (result.sessionId !== sessionId) throw new Error("目标会话已变化。");
       const latest=host.ledger.all().find(row=>row.runId===task.runId);
       if (latest?.state === "recorded") host.ledger.transition({runId:task.runId,state:"submitted"});
-      broadcast("agent:stream", {type:"user_message",sessionId,chatId:result.chatId,text:request.instruction,
-        timestamp:Date.now(),details:{messageId:task.runId,source:"mintbot",requestId:request.requestId}});
     } catch (error) {
       host.ledger.transition({runId:task.runId,state:submission.signal.aborted?"stopped":handedOff?"uncertain":"failed",
         error:error instanceof Error?error.message:String(error)});
@@ -249,7 +261,7 @@ export function localMintBotProjectSessions(host: LocalSessionHost): MintBotProj
           permissionMode:normalizePermissionMode(readCache(input.sessionId)?.permissionMode ?? host.store.getSettings().chatPermissionMode)}};
       host.ledger.record(task);
       try {
-        host.agents.observeCurrentTurn(target.project.path,input.sessionId,attachProjectTurn(task,host.ledger,host.turns,host.changed,true));
+        host.agents.observeCurrentTurn(target.project.path,input.sessionId,attachProjectTurn(task,host.ledger,host.turns,host.changed,"follow"));
       } catch (error) {
         host.ledger.transition({runId:task.runId,state:"failed",error:error instanceof Error ? error.message : String(error)});
         throw error;

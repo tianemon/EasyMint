@@ -80,6 +80,8 @@ export class SessionCoordinator {
 
   async getSessionSnapshot(projectId: string, sessionId: string): Promise<RemoteSessionSnapshot> {
     const project = this.getOpenProject(projectId);
+    // Cover events during both metadata and history reads, before subscription.
+    const eventSequence = appEventBus.currentSequence();
     const session = await getSessionInfo(sessionId, project.path);
     if (!session) {
       throw new RemoteAccessError("SESSION_NOT_FOUND", "会话不存在或不属于当前项目");
@@ -114,7 +116,7 @@ export class SessionCoordinator {
       thinking: this.agentService.getThinkingInfo(sessionId),
       pendingAsks: getPendingAskSnapshots(sessionId),
       bufferedEvents: this.agentService.peekBufferedStream(sessionId),
-      eventSequence: appEventBus.currentSequence(),
+      eventSequence,
       background: {
         shells: backgroundShellRegistry.list()
           .filter((shell) => shell.sessionId === sessionId)

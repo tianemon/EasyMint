@@ -10,7 +10,7 @@ import { applyUiLanguage, uiText } from "../../lib/i18n";
 async function setup(revealKey?: (id:string,provider:"openai"|"qwen")=>Promise<string>){
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   const container=document.body.appendChild(document.createElement("div")),root=createRoot(container);
-  const profiles={openai:{configured:true,voice:"marin"},qwen:{configured:false,voice:"yunshu",workspaceId:""}};
+  const profiles={openai:{configured:true,keyLength:11,voice:"marin"},qwen:{configured:false,keyLength:0,voice:"yunshu",workspaceId:""}};
   let model:"gpt-live-1.1"|"gpt-live-1.2"="gpt-live-1.1";
   let voice12:string|undefined;
   let customVoices:NonNullable<MiBoLiveSettings["customVoices"]>=[];
@@ -19,7 +19,7 @@ async function setup(revealKey?: (id:string,provider:"openai"|"qwen")=>Promise<s
     const profile=profiles[change.provider];
     switch(change.action){
       case "clear":profile.configured=false;break;
-      case "save":profile.configured=true;if(change.provider==="qwen")profiles.qwen.workspaceId=change.workspaceId??"";break;
+      case "save":profile.configured=true;profile.keyLength=change.apiKey.length;if(change.provider==="qwen")profiles.qwen.workspaceId=change.workspaceId??"";break;
       case "select":if(change.provider==="openai"&&change.model)model=change.model;break;
       case "add-custom-voice":customVoices=[...customVoices,{id:change.id,name:change.name}];break;
       case "remove-custom-voice":customVoices=customVoices.filter(v=>v.id!==change.id);if(voice12===change.id)voice12="default";if(profile.voice===change.id)profile.voice="default";break;
@@ -65,7 +65,7 @@ it("reveals only on demand, never submits a preview, and drops late replies afte
     expect([field().value,field().type,field().readOnly]).toEqual(["fixture-key","text",true]);
     expect(f.button("button[type=submit]").disabled).toBe(true);
     await act(async()=>{window.dispatchEvent(new Event("blur"));});
-    expect([field().value,field().type,field().placeholder]).toEqual(["","password","••••••••"]);
+    expect([field().value,field().type,field().placeholder]).toEqual(["","password","•".repeat(11)]);
     await act(async()=>eye().click());
     await act(async()=>eye().click());
     await act(async()=>resolve("late-key"));
@@ -80,7 +80,7 @@ it("reveals only on demand, never submits a preview, and drops late replies afte
 it("switches models without transferring a secret draft, scopes save/remove independently, and restores that provider's voice",async()=>{
   const f=await setup();try{
     const key=()=>f.input("#mibo-live-key"), submit=()=>f.button("button[type=submit]");
-    expect([key().type,key().value,key().placeholder]).toEqual(["password","","••••••••"]);
+    expect([key().type,key().value,key().placeholder]).toEqual(["password","","•".repeat(11)]);
     await f.fill("#mibo-live-key","unsaved-openai-test-value");
     const providers=await f.list("#mibo-live-api");
     expect(providers.map(option=>option.textContent)).toEqual(["千问 Qwen · Audio 4.0 Realtime Preview","OpenAI · GPT-Live-1.1","OpenAI · GPT-Live-1.2"]);
@@ -92,7 +92,7 @@ it("switches models without transferring a secret draft, scopes save/remove inde
     await f.fill("#mibo-live-workspace","ws-test");expect(submit().disabled).toBe(false);
     await act(async()=>submit().click());
     expect(f.saveSettings).toHaveBeenLastCalledWith({provider:"qwen",action:"save",instanceId:"one",apiKey:"test-qwen-key",workspaceId:"ws-test"});
-    expect([key().value,key().placeholder]).toEqual(["","••••••••"]);
+    expect([key().value,key().placeholder]).toEqual(["","•".repeat(13)]);
     await f.pick("#mibo-live-voice",/青柚/);
     expect(f.saveSettings).toHaveBeenLastCalledWith({provider:"qwen",action:"voice",instanceId:"one",voice:"qingyou"});
     await f.pick("#mibo-live-api",/OpenAI/);
@@ -102,7 +102,7 @@ it("switches models without transferring a secret draft, scopes save/remove inde
     expect(f.saveSettings).toHaveBeenLastCalledWith({provider:"openai",action:"clear",instanceId:"one"});
     await f.pick("#mibo-live-api",/Qwen/);
     expect(f.button("#mibo-live-voice").textContent).toMatch(/青柚/);
-    expect(f.input("#mibo-live-workspace").value).toBe("ws-test");expect(key().placeholder).toBe("••••••••");
+    expect(f.input("#mibo-live-workspace").value).toBe("ws-test");expect(key().placeholder).toBe("•".repeat(13));
   }finally{await f.cleanup();}
 });
 

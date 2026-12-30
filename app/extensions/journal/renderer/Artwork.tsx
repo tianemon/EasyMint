@@ -32,9 +32,9 @@ function texture(seed: number, count: number, w: number, h: number, stroke: bool
 }
 
 // Keep the grain as one reusable stroke path per page size, including exports.
-function Background({ sheet }: { sheet: Sheet }) {
+function Background({ sheet, miniature }: { sheet: Sheet; miniature?:boolean }) {
   const { width: w, height: h, paper, color } = sheet;
-  const grain = useMemo(() => texture(491, 6500, w, h, false), [w, h]);
+  const grain = useMemo(() => miniature ? "" : texture(491, 6500, w, h, false), [w, h, miniature]);
   const ruling = useMemo(() => {
     const lines: string[] = [];
     if (paper === "grid" || paper === "ruled") {
@@ -152,8 +152,12 @@ function Photo({ layer }: { layer: Layer }) {
       live = false;
     };
   }, [port, file.id, view.connected]);
+  if (!uri) return <rect width={layer.w} height={layer.h} fill="#dadbd5" data-loading="true" />;
+  return <PhotoFrame layer={layer} uri={uri}/>;
+}
+
+export function PhotoFrame({ layer, uri }: {layer:Layer;uri:string}) {
   const { w, h, crop } = layer;
-  if (!uri) return <rect width={w} height={h} fill="#dadbd5" data-loading="true" />;
   const factor = crop?.zoom ?? 1;
   return (
     <svg width={w} height={h} overflow="hidden">
@@ -366,7 +370,11 @@ export function Art({
   sheet,
   children,
   innerRef,
+  miniature,
+  localPhoto,
 }: {
+  miniature?:boolean;
+  localPhoto?:{id:string;url:string};
   sheet: Sheet;
   children?: ReactNode;
   innerRef?: Ref<SVGSVGElement>;
@@ -381,9 +389,11 @@ export function Art({
       height={sheet.height}
       style={{ aspectRatio: sheet.width + "/" + sheet.height }}
     >
-      <Background sheet={sheet} />
+      <Background sheet={sheet} miniature={miniature} />
       {sheet.layers.map((item) => (
-        <LayerArt item={item} key={item.id} />
+        localPhoto?.id === item.id ?
+          <g key={item.id} transform={transform(item)}><PhotoFrame layer={item} uri={localPhoto.url}/></g> :
+          <LayerArt item={item} key={item.id} />
       ))}
       {children}
     </svg>

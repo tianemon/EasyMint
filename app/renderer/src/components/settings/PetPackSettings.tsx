@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Play } from "lucide-react";
 import { SettingsSummary } from "./SettingsSummary";
 import {useEffect,useRef,useState} from "react";
 import type {MintBotApi,MintBotStyle} from "@shared/mintbot";
@@ -11,7 +11,7 @@ interface Props {instanceId:string;style:MintBotStyle;request:NonNullable<MintBo
 const label=(pack:Pick<PetPack,"id"|"release">)=>pack.id+" · v"+pack.release;
 export function PetPackSettings(props:Props){
   const [expanded,setExpanded]=useState(false);
-  return <div className="space-y-2 border-t border-border pt-2 text-xs">
+  return <div className="space-y-2 pt-2 text-xs">
     <button type="button" className="settings-action" aria-expanded={expanded}
       onClick={()=>setExpanded(!expanded)}><span className="inline-flex items-center gap-1">
         {uiText("mintbot.packs.title")}{expanded ? <ChevronDown size={16} aria-hidden /> : <ChevronRight size={16} aria-hidden />}
@@ -63,8 +63,8 @@ function PackManager({instanceId,style,request}:Props){
   function clips(pack:PetPack){
     return <div className="flex flex-wrap items-center gap-1">
       {pack.clips.map(clip=><button key={clip.id} type="button" disabled={busy}
-        className="settings-action max-w-full break-all" onClick={()=>setPreview({id:clip.id,plan:{steps:clip.steps}})}>
-        <span aria-hidden="true">▷ </span>{clip.id}
+        className="settings-action inline-flex items-center gap-1 max-w-full break-all" onClick={()=>setPreview({id:clip.id,plan:{steps:clip.steps}})}>
+        <Play size={13} aria-hidden/>{clip.id}
       </button>)}
     </div>;
   }

@@ -4,13 +4,48 @@
 @import "./new-project-flow.css";
 @plugin "@tailwindcss/typography";
 
+/* Desktop surfaces. The chat composer has an independent material; artwork,
+   status indicators, message bubbles and code syntax keep their semantic colors. */
+:root {
+  --surface-page: #f4f4f3;
+  --surface-panel: #ededeb;
+  --surface-inset: #ffffff;
+  --switch-track-off: #8a8a8a;
+  --switch-thumb: #ffffff;
+  --surface-composer: #ffffff;
+  --surface-composer-control: var(--surface-panel);
+  --surface-hover: #e5e5e2;
+  --surface-inset-hover: #e5e5e2;
+  --surface-selected: #dededb;
+  --surface-focus: #d5d5d2;
+  --surface-pressed: #cececb;
+  --surface-menu-shadow: 0 7px 24px rgb(0 0 0 / 15%);
+  --glass-base: #fdfdfd;
+}
+[data-theme="dark"] {
+  --surface-page: #161616;
+  --surface-panel: #212121;
+  --surface-inset: #2d2d2d;
+  --switch-track-off: #5e5e5e;
+  --switch-thumb: #212121;
+  --surface-composer: #252628;
+  --surface-composer-control: var(--surface-inset);
+  --surface-hover: #2a2a2a;
+  --surface-inset-hover: #363636;
+  --surface-selected: #343434;
+  --surface-focus: #3b3b3b;
+  --surface-pressed: #424242;
+  --surface-menu-shadow: 0 8px 26px rgb(0 0 0 / 38%);
+  --glass-base: #1e1e1e;
+}
+
 /* Tailwind 4 主题：注册设计 token。
    :root 里的同名 CSS 变量会覆盖这里的编译期默认值，实现运行时换肤。 */
 @theme {
-  --color-surface: var(--color-canvas);
-  --color-surface-alt: var(--color-sidebar);
-  --color-surface-hover: var(--color-sidebar-hover);
-  --color-surface-elevated: var(--color-card);
+  --color-surface: var(--surface-page);
+  --color-surface-alt: var(--surface-panel);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-elevated: var(--surface-panel);
   --color-overlay: rgb(0 0 0 / 0.5);
   /* 液态玻璃(角色滑动选择器材质):轨道为白玻璃;滑块亮色灰白半透明,暗色灰白玻璃 */
   --color-glass-track: var(--color-input-card);
@@ -75,19 +110,19 @@
   --color-editor-bg: #f8faf8;
   --color-editor-gutter-bg: #f5faf7;
   --color-editor-line-highlight: #e8f5ee;
-  --color-terminal-bg: #0d1f17;
+  --color-terminal-bg: #161616;
   --color-terminal-text: #e0f0e8;
   /* ── v3 Layer tokens（Tailwind 编译期默认值，:root 覆盖）── */
-  --color-canvas: #e0e0de;
-  --color-sidebar: #ededeb;
-  --color-sidebar-hover: #e5e5e1;
-  --color-sidebar-active: #f6f6f3;
-  --color-content: #f4f4f2;
-  --color-card: #fdfdfd;
-  --color-card-agent: #f3f6f3;
-  --color-elevated: #ffffff;
-  --color-input-field: #f5f5f2;
-  --color-tab-active: #f1f1ee;
+  --color-canvas: var(--surface-page);
+  --color-sidebar: var(--surface-panel);
+  --color-sidebar-hover: var(--surface-hover);
+  --color-sidebar-active: var(--surface-selected);
+  --color-content: var(--surface-page);
+  --color-card: var(--surface-panel);
+  --color-card-agent: var(--surface-panel);
+  --color-elevated: var(--surface-panel);
+  --color-input-field: var(--surface-panel);
+  --color-tab-active: var(--surface-panel);
   --color-divider: #e5e5e0;
   --color-accent-ring: rgba(22,163,74,0.22);
   --radius-sm: 0.25rem;  /* 官方默认(用户 2026-09-09:不覆盖语义档) */
@@ -126,6 +161,35 @@ html[data-platform="win32"] {
  * To create a new theme, copy the :root block and change values.
  */
 
+/* Keep legacy component and Tailwind names bound to the same palette. */
+:root, [data-theme="dark"] {
+  --color-surface: var(--surface-page);
+  --color-surface-alt: var(--surface-panel);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-elevated: var(--surface-panel);
+  --color-canvas: var(--surface-page);
+  --color-sidebar: var(--surface-panel);
+  --color-sidebar-hover: var(--surface-hover);
+  --color-sidebar-active: var(--surface-selected);
+  --color-content: var(--surface-page);
+  --color-card: var(--surface-panel);
+  --color-elevated: var(--surface-panel);
+  --color-input-field: var(--surface-panel);
+  --color-input-card: var(--surface-composer);
+  --color-tab-active: var(--surface-panel);
+  --color-drawer-card: var(--surface-inset);
+  --settings-card: var(--surface-panel);
+  --settings-field: var(--surface-panel);
+  --settings-hover: var(--surface-hover);
+  --settings-selected: var(--surface-selected);
+  --settings-focus: var(--surface-focus);
+  --settings-pressed: var(--surface-pressed);
+  --field-idle: var(--surface-panel);
+  --field-hover: var(--surface-hover);
+  --field-focus: var(--surface-focus);
+  --modal-fill: var(--surface-panel);
+}
+
 :root {
   /* ── 阅读区字号缩放系数:由设置→界面 的「阅读字体」滑杆(90%~130%,默认100%)设置 ── */
   --chat-scale: 1;
@@ -145,10 +209,6 @@ html[data-platform="win32"] {
   /* 会话列表(UI 骨架文字,随 UI 字号缩放) */
   --chat-list-size: calc(14px * var(--ui-scale));
   /* ── Surface（v3 对齐层级色，去绿色调）────────────── */
-  --color-surface: var(--color-canvas);
-  --color-surface-alt: var(--color-sidebar);
-  --color-surface-hover: var(--color-sidebar-hover);
-  --color-surface-elevated: var(--color-card);
   --color-overlay: rgba(0, 0, 0, 0.5);
   /* 液态玻璃(角色滑动选择器材质):轨道为白玻璃;滑块亮色灰白半透明,暗色灰白玻璃 */
   --color-glass-track: var(--color-input-card);
@@ -254,13 +314,13 @@ html[data-platform="win32"] {
   --color-editor-line-highlight: #e2e8f0;
 
   /* ── Monaco（暖乳白色系，对齐 v3 层级）── */
-  --color-monaco-bg: #fafaf8;
+  --color-monaco-bg: var(--surface-page);
   --color-monaco-fg: #374151;
-  --color-monaco-line-highlight: #f0f0ec;
+  --color-monaco-line-highlight: var(--surface-hover);
   --color-monaco-selection: #bfdbfe;
   --color-monaco-inactive-selection: #e5e5e0;
-  --color-monaco-gutter-bg: #f4f4f0;
-  --color-monaco-widget-bg: #ffffff;
+  --color-monaco-gutter-bg: var(--surface-panel);
+  --color-monaco-widget-bg: var(--surface-panel);
   --color-monaco-widget-border: #d1d5db;
   --color-monaco-focus: var(--color-accent);
   --color-monaco-cursor: var(--color-accent);
@@ -268,7 +328,7 @@ html[data-platform="win32"] {
   --color-monaco-line-number-active: var(--color-accent);
 
   /* ── Terminal ────────────────────── */
-  --color-terminal-bg: #1a2e1f;
+  --color-terminal-bg: #161616;
   --color-terminal-text: #86efac;
 
   /* ── Code block（亮色：淡暖白） ── */
@@ -289,20 +349,11 @@ html[data-platform="win32"] {
   --shadow-xl: 0 12px 40px rgba(0,0,0,0.16);
   /* 菜单阴影:暗色下不带 inset 顶高光(与 shadow-xl 区分) */
   --shadow-menu: 0 12px 40px rgba(0,0,0,0.16);
-  --msg-agent-shadow: 0 1px 4px rgba(0,0,0,0.07),0 0 0 1px rgba(0,0,0,0.03);
+  --msg-agent-shadow: none;
   --msg-user-shadow: none;
   --msg-user-bg: color-mix(in srgb, var(--color-accent) 75%, white 25%);
   --project-msg-user-bg: #E3F1FB;
   --msg-user-text: var(--color-text-primary);
-  --color-input-card: var(--color-elevated);
-
-  /* EasyMint 和 MiBo 设置页、设置弹窗及其下拉菜单共用。 */
-  --settings-card: var(--color-surface-alt);
-  --settings-field: var(--color-input-card);
-  --settings-selected: #dededb;
-  --settings-hover: #e7e7e4;
-  --settings-focus: #d5d5d2;
-  --settings-pressed: #cececb;
 
   /* ── Font ────────────────────────── */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", Roboto, sans-serif;
@@ -314,16 +365,7 @@ html[data-platform="win32"] {
 
 
   /* ── v3 Layer tokens ─────────────── */
-  --color-canvas: #e0e0de;
-  --color-sidebar: #ededeb;
-  --color-sidebar-hover: #e5e5e1;
-  --color-sidebar-active: #f6f6f3;
-  --color-content: #f4f4f2;
-  --color-card: #fdfdfd;
-  --color-card-agent: #f3f6f3;
-  --color-elevated: #ffffff;
-  --color-input-field: #f5f5f2;
-  --color-tab-active: #f1f1ee;
+  --color-card-agent: var(--surface-panel);
   --color-divider: #e5e5e0;
   --color-accent-ring: rgba(22,163,74,0.22);
 
@@ -360,10 +402,6 @@ html[data-platform="win32"] {
 
 [data-theme="dark"] {
   /* ── Surface — 外深内浅，4 级嵌套 ── */
-  --color-surface: #1b1b1b;            /* 最外层底色（标题栏、工具栏） */
-  --color-surface-alt: #252525;        /* 面板背景（聊天区、文件面板） */
-  --color-surface-hover: #2e2e2e;      /* hover 态 */
-  --color-surface-elevated: #1e1e1e;   /* 弹窗/菜单/浮层 */
 
   --color-overlay: rgba(0, 0, 0, 0.85);
   /* 液态玻璃(角色滑动选择器材质):暗色玻璃透明度更低,靠高光描边塑形 */
@@ -457,13 +495,13 @@ html[data-platform="win32"] {
   --color-editor-line-highlight: #383838;
 
   /* ── Monaco ─────────────────────── */
-  --color-monaco-bg: #1b1b1c;
+  --color-monaco-bg: var(--surface-page);
   --color-monaco-fg: #d4d4d5;
-  --color-monaco-line-highlight: #383839;
+  --color-monaco-line-highlight: var(--surface-hover);
   --color-monaco-selection: #414142;
   --color-monaco-inactive-selection: #242425;
-  --color-monaco-gutter-bg: #242425;
-  --color-monaco-widget-bg: #444445;
+  --color-monaco-gutter-bg: var(--surface-panel);
+  --color-monaco-widget-bg: var(--surface-panel);
   --color-monaco-widget-border: #383839;
   --color-monaco-focus: var(--color-accent);
   --color-monaco-cursor: var(--color-accent);
@@ -471,7 +509,7 @@ html[data-platform="win32"] {
   --color-monaco-line-number-active: var(--color-accent);
 
   /* ── Terminal ────────────────────── */
-  --color-terminal-bg: #1b1b1b;
+  --color-terminal-bg: var(--surface-page);
   --color-terminal-text: #d4d4d4;
 
   /* ── File type icons — 灰度区分 ──── */
@@ -491,19 +529,10 @@ html[data-platform="win32"] {
   --color-code-block-header: #18181d;
 
   /* ── v3 Layer tokens（暗色反向：L0 最暗 → L4 最亮）── */
-  --color-canvas: #191919;
-  --color-sidebar: #1e1e1e;
-  --color-sidebar-hover: #272727;
-  --color-sidebar-active: #2c2c2c;
-  --color-content: #161616;
-  --color-card: #232323;
-  --color-card-agent: #1d1d1d;
-  --color-elevated: #1d1d1d;
-  --color-input-field: #222328;
-  --color-tab-active: #1d1d1d;  /* 未选中 tab 底色 */
+  --color-card-agent: var(--surface-panel);
   --color-divider: #2d2d2d;
 
-  /* 暗色用底色和边框分层；透明零阴影可与 Tailwind 的焦点环组合。 */
+  /* 暗色普通卡片不投影，跨容器浮层另用菜单投影。 */
   --shadow-xs: 0 0 0 0 transparent;
   --shadow-sm: var(--shadow-xs);
   --shadow-md: var(--shadow-xs);
@@ -516,15 +545,7 @@ html[data-platform="win32"] {
   --msg-user-bg: #183e76;
   --project-msg-user-bg: #02253B;
   --msg-user-text: #f6fafe;
-  /* 输入卡片用冷灰与内容区拉开层次，文字亮度不变。 */
-  --color-input-card: #252628;
 
-  /* EasyMint 和 MiBo 设置页、设置弹窗及其下拉菜单共用。 */
-  --settings-card: #212121;
-  --settings-selected: #343434;
-  --settings-hover: #2b2b2b;
-  --settings-focus: #3b3b3b;
-  --settings-pressed: #424242;
 }
 
 /* ── Dark mode overrides ──────────────────────────────── */
@@ -539,18 +560,87 @@ html[data-platform="win32"] {
 
 /* ── Shell ─────────────────────────────────────── */
 .shell-v3 { --em-workspace-rail: 300px; display: flex; height: 100vh; overflow: hidden; }
-/* Light workspace walls only; leave the shared palette used by controls intact. */
-:root:not([data-theme="dark"]) {
-  --workspace-sidebar-fill: #ededec;
-  --workspace-chat-fill: #f4f4f3;
+/* 页面上的普通控件用二级底色，容器内的控件继承三级底色。
+   新容器使用 .em-panel，普通控件读取 --field-idle。挂在 body 下的菜单单独分层。 */
+.em-panel { background-color: var(--surface-panel); }
+:where(.em-panel, .bg-surface-alt, .bg-surface-elevated, .bg-card, .modal-card,
+       .bg-\[var\(--modal-fill\)\], .mintbot-panel, .creation-dialog, .creation-preview-dialog,
+       .em-settings-provider-card, .em-settings-note-card, .mibo-tool-group, .mibo-platform-card,
+       .mh-card, .mp-block, .mp-details, .ep-box, .ep-card, .ep-panel, .environment-list, .environment-summary,
+       .composer-popover, .permission-mode-menu, .em-settings-options, .em-flat-menu, .sb-dropdown,
+       .sidebar, .em-settings-sidebar, .msg-bubble-agent, .mintbot-voice-card,
+       .creation-preview-panel, .creation-spotlight-card, .creation-wizard-rail,
+       .chat-queued-messages, .mibo-update-progress, .dl-rail, .dl-sheet) {
+  --field-idle: var(--surface-inset);
+  --field-hover: var(--surface-inset-hover);
+  --settings-field: var(--surface-inset);
+  --color-input-field: var(--surface-inset);
 }
+
+/* 兼容仍由工具类指定背景的按钮和嵌套分组。 */
+:where(.bg-surface-alt, .bg-surface-elevated, .modal-card, .em-panel, .mibo-tool-group,
+       .mintbot-panel, .bg-\[var\(--modal-fill\)\]) :where(button.bg-surface, button.bg-surface-alt, button.bg-surface-elevated):not(:hover,:focus-visible,:active,[aria-pressed="true"]) {
+  background-color: var(--surface-inset);
+}
+:where(.em-panel, .bg-surface-alt, .mibo-tool-group) :is(div,section,article,fieldset).bg-surface-alt {
+  background-color: var(--surface-inset);
+}
+:where(.bg-surface-alt, .mibo-tool-group) :where(div,section,article,fieldset).bg-surface-alt {
+  --field-idle: var(--surface-panel);
+  --field-hover: var(--surface-hover);
+  --settings-field: var(--surface-panel);
+}
+:is(.em-flat-menu, .em-settings-options, .sb-dropdown, .z-dropdown.bg-surface-elevated, [data-context-menu]) {
+  border: 0;
+  box-shadow: var(--surface-menu-shadow);
+}
+/* Independently mounted menus and controls inside dialogs share the same states. */
+.em-inset {
+  background-color: var(--surface-inset);
+  --field-idle: var(--surface-panel);
+  --field-hover: var(--surface-hover);
+  --settings-field: var(--surface-panel);
+  --color-input-field: var(--surface-panel);
+}
+.em-menu-icon {
+  display: inline-flex;
+  margin-inline-end: 8px;
+}
+[data-context-menu][data-anchored] {
+  padding-block: 4px;
+  min-width: 146px;
+}
+[data-context-menu]:not([data-anchored]) { min-width: min(124px, calc(100vw - 8px)); padding-block: 4px; }
+[data-context-menu] > button {
+  border: 0;
+  outline: none;
+  background-color: transparent;
+}
+[data-context-menu] > button:not([aria-disabled]):hover { background-color: var(--surface-hover); }
+[data-context-menu] > button:not([aria-disabled]):focus-visible { background-color: var(--surface-focus); }
+[data-context-menu] > button:not([aria-disabled]):active { background-color: var(--surface-pressed); }
+[data-context-menu] > button[data-danger]:not([aria-disabled]):is(:hover,:focus-visible) {
+  background-color: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+[data-context-menu] > button[aria-disabled] { cursor: default; }
+.em-device-drawer :is(input,textarea):focus { background-color:var(--surface-focus); outline:none; }
+.em-device-drawer button:not([role="switch"]):focus-visible {
+  background-color:var(--surface-focus);color:var(--color-text-primary);outline:none;
+}
+.em-device-drawer button[role="switch"]:focus-visible {outline:none;filter:brightness(1.3)}
+.em-device-drawer :has(> button[role="switch"]:focus-visible) {background:var(--surface-focus); border-radius:var(--radius-lg)}
+.em-device-drawer button[aria-pressed="true"] {background:var(--surface-selected);color:var(--color-text-primary)}
+.em-device-drawer button[aria-pressed]:hover {background:var(--surface-hover)}
+.em-device-drawer button[aria-pressed]:active {background:var(--surface-pressed)}
+
 
 
 /* ── Sidebar ──────────────────────────────────── */
 .sidebar {
   width: var(--em-workspace-rail, 300px); flex-shrink: 0; position: relative;
   display: flex; flex-direction: column;
-  background: var(--workspace-sidebar-fill, var(--color-sidebar));
+  background: var(--surface-panel);
   -webkit-app-region: drag;
   user-select: none; -webkit-user-select: none;
 }
@@ -818,7 +908,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .creation-preview-footer > button { flex-shrink: 0; }
 .creation-device-switch { display: inline-flex; gap: 2px; padding: 3px; background: var(--field-idle); border: 0; border-radius: var(--radius-lg); }
 .creation-device-switch button { display: flex; align-items: center; justify-content: center; gap: var(--s1); min-height: 28px; padding: var(--s1) var(--s2); border-radius: 5px; font-size: var(--text-11); color: var(--color-text-secondary); transition: background 120ms var(--ease-smooth), color 120ms var(--ease-smooth); }
-.creation-device-switch button[aria-pressed="true"] { background: var(--color-surface-elevated); color: var(--color-text-primary); box-shadow: var(--shadow-xs); }
+.creation-device-switch button[aria-pressed="true"] { background: var(--surface-selected); color: var(--color-text-primary); box-shadow: var(--shadow-xs); }
 .creation-device-switch svg { width: 14px; height: 14px; }
 .creation-preview-dialog-rich { display: flex; flex-direction: column; width: calc(100vw - 24px); height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); padding: 18px 20px; overflow: hidden; }
 .creation-preview-dialog-rich > .creation-style-toolbar { margin-bottom: var(--s3); }
@@ -865,7 +955,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
   border-radius: var(--radius-lg); box-shadow: var(--shadow-menu);
   padding: var(--s1); z-index: var(--z-index-dropdown); display: none; flex-direction: column;
 }
-.sb-dropdown.open { display: flex; }
+.sb-dropdown.open { display: flex; box-shadow: var(--surface-menu-shadow); }
 .sb-dropdown-item {
   display: flex; align-items: center; gap: var(--s2);
   padding: 8px 10px; border-radius: var(--radius-lg);
@@ -949,7 +1039,7 @@ html[data-platform="win32"] .sb-drag-strip { height: 35px; }
 .update-install-btn:hover { background: var(--color-sidebar-active); color: var(--color-text-primary); }
 
 /* ── Main Area ────────────────────────────────── */
-.main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--workspace-chat-fill, var(--color-content)); }
+.main-area { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--surface-page); }
 @property --chat-area-width {
   syntax: "<length>";
   inherits: true;
@@ -1086,7 +1176,8 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 }
 .chat-queued-action:is(:hover, :focus-visible) { color: var(--color-text-primary); background: var(--color-surface-hover); }
 .input-card {
-  /* 最高浮起层:亮色纯白(elevated),与 menu(card) 区分;暗色独立变量深一档 */
+  --color-input-field: var(--surface-composer-control);
+  --field-hover: var(--surface-inset-hover);
   background: var(--color-input-card); border-radius: 18px;
   border: 0; box-shadow: none;
   /* overflow visible:AgentBar/ShellBar 浮层向上展开不被裁剪(compact 蒙版自带圆角) */
@@ -1120,7 +1211,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 }
 /* Shared compact composer for MiBo and subagent conversations. */
 .mintbot-card.input-card { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: 6px var(--s2); border-radius: 22px; }
-.mintbot-card :is(.send-btn, .stop-btn) { align-self: flex-end; border-radius: 50%; }
+.mintbot-card :is(.send-btn, .stop-btn) { align-self: flex-end; }
 .mintbot-card .chat-input { field-sizing: content; min-width: 0; min-height: 1lh; max-height: 5lh; overflow-y: auto; overscroll-behavior: contain; }
 .subagent-composer .chat-input::placeholder { color: var(--color-text-muted); }
 .chat-input-field > .chat-input::placeholder { opacity: 0; }
@@ -1180,7 +1271,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   display: flex; align-items: center; gap: var(--s2); min-width: 0;
   max-width: 240px; background: transparent; color: var(--color-text-primary); white-space: nowrap;
 }
-.inp-sel.composer-model-trigger[aria-expanded="true"] { background: var(--color-surface-hover); }
+
 .composer-model-trigger:disabled { opacity: 0.55; }
 .composer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .composer-thinking-level { flex-shrink: 0; color: var(--color-text-detail, var(--color-text-secondary)); }
@@ -1194,8 +1285,16 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   color: var(--color-text-primary); text-align: start;
 }
 :is(.composer-model-popup, .composer-model-levels) .composer-option:is(:hover, [data-preview="true"]) { background: var(--color-sidebar-hover); }
-:is(.composer-model-popup, .composer-model-levels) .composer-option[aria-selected="true"] { color: var(--color-accent); background: var(--color-accent-bg); }
-.composer-model-output { border-top: 1px solid var(--color-border); margin-top: var(--s1); padding-top: var(--s1); }
+:is(.composer-model-popup, .composer-model-levels, .em-flat-menu) [role="option"][aria-selected="true"] {
+  background: var(--surface-selected); color: var(--color-text-primary); font-weight: 600;
+}
+.composer-model-popup .composer-model-models .composer-option {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s2);
+}
+.composer-model-models .composer-option > span { overflow: hidden; text-overflow: ellipsis; }
+.composer-model-models .composer-option > svg { flex: none; opacity: .7; }
+.composer-model-output { margin-top: calc(var(--s2) * 2 / 3); }
+.composer-model-popup:has(.composer-model-output) { padding-bottom: calc(var(--s1) * 2 / 3); }
 .composer-model-popup .composer-model-output .composer-option { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .composer-model-output-label { display: inline-flex; align-items: center; gap: 4px; }
 .composer-model-output-help { display: inline-flex; flex: none; color: var(--color-text-muted); cursor: help; }
@@ -1203,7 +1302,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .composer-model-output-check {
   display: grid; place-items: center; width: 15px; height: 15px; flex: 0 0 15px;
   box-sizing: border-box; border: 1px solid var(--color-border-strong); border-radius: 3px;
-  background: var(--color-surface-elevated); color: var(--color-text-primary);
+  background: var(--surface-inset); color: var(--color-text-primary);
   border-color: var(--color-text-muted);
 }
 .composer-model-output [aria-checked="true"] .composer-model-output-check {
@@ -1211,26 +1310,23 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   border-color: var(--color-text-detail, var(--color-text-secondary));
 }
 [data-theme="dark"] .composer-model-output [aria-checked] .composer-model-output-check {
-  background: #2d2d2d; color: #fff;
+  background: var(--surface-inset); color: var(--color-text-primary);
   border-color: var(--color-border-strong);
 }
 .composer-popover {
   position: fixed;
   max-width: calc(100vw - 16px);
   border-radius: var(--radius-lg);
-  box-shadow: 0 7px 24px rgb(0 0 0 / 15%);
+  box-shadow: var(--surface-menu-shadow);
   overflow: auto;
   overscroll-behavior: contain;
 }
 .composer-popover:not(.em-glass, .plan-usage-surface) { background: var(--color-surface-elevated); }
-[data-theme="dark"] .composer-popover { box-shadow: none; }
 [data-theme="dark"] .provider-editor-dialog {
-  --color-surface-alt: #262626;
   box-shadow: none;
 }
-[data-theme="dark"] .composer-popover:not(.em-glass, .plan-usage-surface) { background: var(--color-surface-alt); }
 .composer-popover .composer-option:focus-visible {
-  background: var(--color-surface-hover);
+  background: var(--surface-focus);
   box-shadow: none;
 }
 /* Keep attachment layout independent of the shared drawer glass material. */
@@ -1285,7 +1381,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 }
 .settings-action:not(.btn-accent) {
   color: var(--color-text-primary);
-  background: color-mix(in oklab, var(--color-text-primary) 7%, transparent);
+  background: var(--field-idle);
 }
 .settings-action[data-tone="quiet"], .settings-action[data-tone="danger"] {
   color: var(--color-text-secondary);
@@ -1295,11 +1391,11 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .settings-action[data-tone="warning"] { background: var(--color-warning-soft); }
 .settings-action:not(.btn-accent):hover:not(:disabled) {
   color: var(--color-text-primary);
-  background: color-mix(in oklab, var(--color-text-primary) 13%, transparent);
+  background: var(--field-hover);
 }
 .settings-action:not(.btn-accent):focus-visible:not(:disabled) {
   color: var(--color-text-primary);
-  background: color-mix(in oklab, var(--color-text-primary) 19%, transparent);
+  background: var(--surface-focus);
 }
 .settings-action:focus-visible {
   outline: none;
@@ -1371,7 +1467,7 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   transition: box-shadow 120ms, background 120ms;
 }
 .inp-sel:focus { box-shadow: none; /* 与输入框一致:聚焦无 accent 光环 */ }
-.inp-sel:hover:not(:disabled) { background: var(--color-surface-hover); }
+.inp-sel:hover:not(:disabled) { background: var(--field-hover); }
 .permission-mode-trigger {
   display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
   min-height: 26px; padding: 4px 7px 4px 6px; border: none;
@@ -1379,9 +1475,8 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   font-size: var(--text-xs); line-height: 1; transition: color 120ms, background 120ms;
 }
 :is(.permission-mode-trigger, .composer-mode-trigger) { background: var(--color-input-field); }
-[data-theme="dark"] :is(.permission-mode-trigger, .composer-mode-trigger) { background: #222324; }
 :is(.permission-mode-trigger, .composer-mode-trigger):is(:hover:not(:disabled), [aria-expanded="true"]) {
-  background: var(--color-surface-hover);
+  background: var(--field-hover);
 }
 :is(.permission-mode-trigger, .permission-mode-option, .inp-sel):focus-visible:not(:disabled) {
   outline: none;
@@ -1396,18 +1491,16 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
   border: none; border-radius: var(--radius-lg);
 }
 :is(.permission-mode-menu, .composer-popover.collaboration-mode-menu) {
-  background: var(--color-surface-elevated); box-shadow: 0 7px 24px rgb(0 0 0 / 15%);
+  background: var(--surface-panel); box-shadow: var(--surface-menu-shadow);
 }
-[data-theme="dark"] :is(.permission-mode-menu, .composer-popover.collaboration-mode-menu) {
-  background: var(--color-surface-alt); box-shadow: none;
-}
+.collaboration-mode-menu .composer-option[aria-checked="true"] { background: var(--surface-selected); }
 .permission-mode-option {
   display: flex; width: max-content; min-width: 100%; align-items: center; gap: 9px; padding: 8px;
   border: 0; border-radius: 0; background: transparent;
   color: var(--color-text-primary); cursor: pointer; transition: background 120ms, color 120ms;
 }
 .permission-mode-option:hover { background: var(--color-surface-hover); }
-.permission-mode-option.is-selected { background: var(--color-accent-bg); }
+.permission-mode-option.is-selected { background: var(--surface-selected); }
 .permission-mode-option.is-full.is-selected { background: color-mix(in srgb, var(--color-permission-on) 14%, transparent); }
 .permission-mode-option-icon {
   display: flex; width: 25px; height: 25px; align-items: center; justify-content: center;
@@ -1433,20 +1526,16 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 .plan-usage-track { stroke: color-mix(in srgb, var(--color-text-muted) 80%, var(--color-text-detail, var(--color-text-secondary))); }
 .ctx-ring-track { fill: none; stroke: var(--color-text-muted); stroke-width: 2.5; }
 .ctx-ring-fill { fill: none; stroke: var(--color-text-primary); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset 200ms var(--ease-smooth); }
-.send-btn {
+.send-btn, .stop-btn {
   width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
-  border: none; background: var(--color-accent); color: var(--color-text-inverse);
-  cursor: pointer; display: flex; align-items: center; justify-content: center;
-  transition: all 120ms var(--ease-smooth);
+  border: none; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: background-color 120ms var(--ease-smooth), color 120ms var(--ease-smooth), transform 120ms var(--ease-smooth), opacity 120ms var(--ease-smooth);
 }
+.send-btn:active, .stop-btn:active { transform: scale(0.95); }
+.send-btn:disabled, .stop-btn:disabled { opacity: 0.4; pointer-events: none; }
+.send-btn { background: var(--color-accent); color: var(--color-text-inverse); }
 .send-btn:hover { background: var(--color-accent-hover); }
-.send-btn:active { transform: scale(0.95); }
-.send-btn:disabled { opacity: 0.4; pointer-events: none; }
-.stop-btn {
-  width: 32px; height: 32px; border-radius: var(--radius-lg); flex-shrink: 0;
-  border: none; background: var(--color-danger-bg); color: var(--color-danger);
-  cursor: pointer; display: flex; align-items: center; justify-content: center;
-}
+.stop-btn { background: var(--color-danger-bg); color: var(--color-danger); }
 .stop-btn:hover { background: var(--color-danger); color: var(--color-text-inverse); }
 
 .dialog-close-button {
@@ -1473,6 +1562,12 @@ html[data-platform="win32"] .tabbar-v3 { padding-right: 120px; }
 :is(.settings-body, .em-flat-fields) .em-select-trigger:hover { border-color: transparent; }
 :is(.settings-body, .em-flat-fields) .em-select-trigger:focus { border-color: transparent; background: var(--field-focus); outline: none; box-shadow: none; }
 :is(.settings-body, .em-flat-fields) .em-select-trigger:disabled { cursor: not-allowed; }
+
+.em-select-trigger { background-color: var(--field-idle); border: 0; }
+.em-select-trigger:enabled:hover { background-color: var(--field-hover); }
+.em-select-trigger:enabled:is(:focus-visible,[aria-expanded="true"]) { background-color: var(--surface-focus); }
+.inp-sel.composer-model-trigger[aria-expanded="true"] { background: var(--surface-panel); }
+.settings-action:not(.btn-accent):enabled:active { background-color: var(--surface-pressed); }
 
 /* Keep native input semantics/keyboard controls, but draw their affordances with EasyMint tokens. */
 .em-input[type="number"] { appearance: textfield; }
@@ -1648,11 +1743,11 @@ html.theme-vt-freeze[data-theme="light"]::view-transition-new(root) {
 .em-flat-menu button:focus-visible:not(:disabled) {
   outline: none;
   box-shadow: none;
-  background-color: var(--color-surface-hover);
+  background-color: var(--surface-focus);
   color: var(--color-text-primary);
 }
 .em-flat-menu [role="option"]:enabled:active {
-  background-color: color-mix(in srgb, var(--color-text-primary) 17%, transparent);
+  background-color: var(--surface-pressed);
 }
 .em-flat-settings button[role="switch"]:focus-visible {
   outline: none;
@@ -1782,7 +1877,7 @@ button, a, select {
 
 /* ── Form inputs ──────────────────────────────────── */
 
-/* 普通文本输入与聊天输入卡共用底色；组合输入框由容器绘制，
+/* 普通输入框跟随所处层级；组合输入框由容器绘制，
    Monaco 和终端的内部输入节点不能覆盖其宿主主题。 */
 :where(
   textarea,
@@ -1790,7 +1885,7 @@ button, a, select {
   input:is([type="text"], [type="search"], [type="password"], [type="email"], [type="url"], [type="tel"], [type="number"],
     [type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"])
 ):not(:where(.chat-input, .web-address > input, .msg-bubble-user > textarea, .monaco-editor *, .xterm *)) {
-  background-color: var(--color-input-card);
+  background-color: var(--field-idle);
 }
 
 .em-input {
@@ -1817,6 +1912,7 @@ button, a, select {
 .em-input:focus-visible {
   outline: none;
   box-shadow: none;
+  background-color: var(--surface-focus);
 }
 
 /* 必填标识：标签尾部红色星号（规格见 UI元素库「必填标识」）——
@@ -1852,7 +1948,7 @@ button, a, select {
 }
 
 select.input {
-  background-color: var(--color-surface);
+  background-color: var(--field-idle);
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2212%22%20height%3D%2212%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23999%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20class%3D%22lucide%20lucide-chevron-down%22%20aria-hidden%3D%22true%22%3E%3Cpath%20d%3D%22m6%209%206%206%206-6%22%3E%3C%2Fpath%3E%3C%2Fsvg%3E");
   background-repeat: no-repeat;
@@ -2387,29 +2483,16 @@ select.input {
 :root {
   --hover-1: rgba(0, 0, 0, 0.045);   /* 弱档:不可点展示行/静态块 */
   --hover-2: rgba(0, 0, 0, 0.085);   /* 强档:可点控件 */
-  --field-idle: #e6e5e1;             /* 输入默认底:比弹窗面(#fafaf8)深 20 级 */
-  --field-focus: #e0e0de;            /* 输入聚焦底:比 idle 再深一档(亮色与 --color-canvas 同值;独立 token 供暗色单独下移) */
-  --modal-fill: #fafaf8;             /* 弹窗内容面(全弹窗统一):比纯白沉一点,仍与 idle/focus 拉开 20 级 */
-  /* 抽屉内卡片底:比侧栏抽屉的玻璃底(亮色约 #e5e5e1)亮一档——凹槽(field-idle→field-focus)
-     要求卡面比其更亮，surface-alt 等灰块与玻璃底色差不足 */
-  --color-drawer-card: #f6f6f3;
 
-  --preset-active: var(--color-accent-soft);  /* 光效预设卡:选中 */
-  --preset-idle: var(--color-surface);        /* 光效预设卡:未选中 */
+  --preset-active: var(--surface-selected);
+  --preset-idle: var(--surface-inset);
   --preset-hover: rgba(0, 0, 0, 0.085);       /* 未选中卡 hover(与 idle 同向压暗) */
 }
 [data-theme="dark"] {
   --hover-1: rgba(255, 255, 255, 0.05);
   --hover-2: rgba(255, 255, 255, 0.10);
-  --field-idle: #1e1f1e;
-  --field-focus: #1b1c1b;
-  --modal-fill: #212223;
-  --color-drawer-card: var(--color-surface-hover);
 
-  --preset-active: var(--color-surface);      /* 暗色互换:选中=深槽 */
-  --preset-idle: var(--color-accent-soft);    /* 未选中=亮灰 */
-  /* 未选中卡 hover:压暗(黑 tint 12%)——比自身深、但比选中槽(#1b1b1b)浅 */
-  --preset-hover: rgba(0, 0, 0, 0.12);
+  --preset-hover: var(--hover-2);
 }
 
 /* ══ 浮层打开时禁用窗口拖拽区 ══════════════════════════════════
@@ -2558,7 +2641,7 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 .web-tabs > strong { padding-inline: 6px; font-weight: 500; }
 .web-tab { flex: 0 1 190px; min-width: 124px; height: 30px; padding: 0 3px 0 10px; border-radius: var(--radius-lg); }
 .web-tab:hover { background: var(--color-surface-hover); }
-.web-tab[data-active=true] { background: var(--color-surface-elevated); color: var(--color-text-primary); box-shadow: var(--shadow-xs); }
+.web-tab[data-active=true] { background: var(--surface-selected); color: var(--color-text-primary); box-shadow: var(--shadow-xs); }
 .web-drawer :where(button:not(.chat-corner-action)) { display: grid; place-items: center; flex: none; width: 27px; height: 27px; border-radius: var(--radius-md); }
 .web-drawer button:disabled { opacity: .35; }
 .web-drawer button:enabled:hover { background: var(--color-surface-hover); color: var(--color-text-primary); }
@@ -2568,7 +2651,7 @@ body:has(:is([class*="z-dialog"], [class*="z-modal"]):not([class*="pointer-event
 }
 .web-tab button:not(:first-child) { width: 23px; height: 23px; color: var(--color-text-secondary); }
 .web-toolbar { padding: 6px 12px 7px 7px; gap: 1px; border-bottom: 1px solid var(--color-border-light); }
-.web-address { flex: 1; height: 28px; padding: 0 10px; margin-left: 6px; gap: 7px; background: var(--color-input-card); border-radius: var(--radius-lg); }
+.web-address { flex: 1; height: 28px; padding: 0 10px; margin-left: 6px; gap: 7px; background: var(--field-idle); border-radius: var(--radius-lg); }
 .web-address input { min-width: 0; flex: 1; outline: none; text-overflow: ellipsis; user-select: text; }
 .web-address:focus-within { background-color: var(--field-focus); }
 .web-viewport, .web-empty { flex: 1; min-height: 0; display: grid; place-items: center; }

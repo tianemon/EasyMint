@@ -17,6 +17,7 @@ import {
   type PaperDoc,
   type Revision,
   type Submission,
+  type TrashEntry,
 } from "../../../shared/paper/model";
 import { editSchema } from "./schema";
 
@@ -150,11 +151,12 @@ export class PaperStore {
         if (prior.digest !== fingerprint) throw new Error("同一操作的保存内容已改变。");
         return { ok: true, entry: decode(prior) };
       }
+      if (current?.doc.purged) return { ok: false, current };
       if (current && current.rev !== edit.base) return { ok: false, current };
       if (!current && edit.base !== 0) throw new Error("原稿已不在这份资料库。");
       if (current && current.doc.kind !== edit.doc.kind) throw new Error("不能变更已有内容的类型。");
       const doc = edit.doc;
-      if (doc.kind === "sheet" && head(db, doc.book)?.doc.kind !== "book") throw new Error("找不到所属手账。");
+      if (doc.kind === "sheet" && (head(db, doc.book)?.doc.kind !== "book" || head(db, doc.book)?.doc.purged)) throw new Error("找不到所属手账。");
       if (doc.kind === "note" && doc.folder && head(db, doc.folder)?.doc.kind !== "folder")
         throw new Error("找不到笔记文件夹。");
       for (const asset of assets(doc)) {
@@ -176,6 +178,49 @@ export class PaperStore {
       return { ok: true, entry: head(db, edit.id)! };
     }, true);
   }
+  // Confirm against the exact snapshot, including the pages of discarded books.
+  // Retain only a content-free revision so offline devices cannot resurrect old data.
+  emptyTrash(section: "notes" | "journal", entries: TrashEntry[]) {
+    return this.use(db => {
+      const expected = new Map(entries.map(e => [e.id, e.rev]));
+      const latest = db.prepare("SELECT * FROM revisions WHERE seq IN (SELECT MAX(seq) FROM revisions GROUP BY id)").all().map(decode);
+      const books = new Set(latest.filter(r => r.doc.kind === "book" && r.doc.trashed && !r.doc.purged).map(r=>r.id));
+      const targets = latest.filter(({ doc }) => !doc.purged && (section === "notes"
+        ? doc.kind === "note" && doc.trashed
+        : (doc.kind === "sheet" && books.has(doc.book)) ||
+          (doc.trashed && (doc.kind === "sheet" || doc.kind === "book" || doc.kind === "sticker"))));
+      if (!targets.length || targets.length !== expected.size || entries.length !== expected.size ||
+          targets.some(row => row.rev !== expected.get(row.id))) throw Error("回收站已变化，请同步后重新确认。");
+      const unused = new Set<string>();
+      for (const row of targets) {
+        if (db.prepare("SELECT 1 FROM jobs WHERE page=? AND json_extract(result,'$.status')='running'").get(row.id))
+          throw Error("还有创作任务进行中，请稍后再试。");
+        for (const old of db.prepare("SELECT doc FROM revisions WHERE id=?").iterate(row.id))
+          for (const file of assets(JSON.parse(String(old.doc)))) unused.add(file.id);
+        // Submitted schedules have their own lifecycle, independent of the source note.
+        db.prepare("DELETE FROM jobs WHERE page=? AND json_extract(result,'$.plan.id') IS NULL").run(row.id);
+        db.prepare("UPDATE jobs SET page='schedule' WHERE page=?").run(row.id);
+        db.prepare("DELETE FROM revisions WHERE id=?").run(row.id);
+        const marker: PaperDoc = section === "notes"
+          ? {kind:"folder", title:"", trashed:true, purged:true}
+          : {kind:"book", title:"", color:"#000000", trashed:true, purged:true};
+        const now = Date.now();
+        db.prepare("INSERT INTO revisions(id,rev,created,modified,by,doc,op,digest) VALUES(?,?,?,?,?,?,?,?)")
+          .run(row.id, row.rev + 1, now, now, "user", JSON.stringify(marker), randomUUID(), "");
+      }
+      // Shared attachments, including those in retained document history, must survive.
+      if (unused.size) for (const row of db.prepare("SELECT doc FROM revisions").iterate()) {
+        for (const file of assets(JSON.parse(String(row.doc)))) unused.delete(file.id);
+        if (!unused.size) break;
+      }
+      for (const id of unused) {
+        db.prepare("DELETE FROM parts WHERE id=?").run(id);
+        db.prepare("DELETE FROM assets WHERE id=?").run(id);
+      }
+      return targets.length;
+    }, true);
+  }
+
   journals() {
     return this.use(db=>db.prepare(
       "SELECT * FROM revisions WHERE seq IN (SELECT MAX(seq) FROM revisions GROUP BY id) " +

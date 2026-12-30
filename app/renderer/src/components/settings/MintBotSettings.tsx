@@ -17,7 +17,7 @@ import { thinkingLevelLabel } from "../../lib/thinking-options";
 import type { ConnectionTarget, MiBoSettingsSection } from "../../lib/settings-navigation";
 import { MiBoChatAvatarSettings } from "./MiBoChatAvatarSettings";
 import { Select } from "../Select";
-import { PromptEditorDialog } from "../PromptEditorDialog";
+import { SettingsSummary } from "./SettingsSummary";
 import { toast } from "../ui/Toast";
 import { MemoryTab } from "./MemoryTab";
 import { MintBotControls } from "./MintBotControls";
@@ -25,7 +25,7 @@ import { MiBoDeviceSettings } from "./MintBotDevices";
 import { MintBotLayoutControls } from "./MintBotLayoutControls";
 import {MiBoBackgroundPersonalization} from "./MiBoBackgroundPersonalization";
 import {MiBoPersonalizationSettings} from "./MiBoInteraction";
-import { MintBotRoleButton } from "./MintBotRoleButton";
+import { MintBotWorkRules } from "./MintBotRoleButton";
 import { MiBoImport, portableKey } from "./MiBoImport";
 import { MintBotLiveSettings } from "./MintBotLiveSettings";
 import { MiBoConnectionsSettings } from "./MiBoConnectionsSettings";
@@ -34,7 +34,7 @@ import { MintBotWebSettings } from "./MintBotWebSettings";
 import { ProviderList } from "./ProviderSettings";
 
 type Section = MiBoSettingsSection;
-const sections: Section[] = ["general", "personalization", "desktop", "glow", "models", "plugins", "voice", "connections", "host", "devices"];
+const sections: Section[] = ["general", "personalization", "desktop", "glow", "models", "plugins", "voice", "connections", "host"];
 
 function MiBoComposerGlowSettings() {
   const saved=useSettingsStore(s=>s.miboComposerGlow);
@@ -150,7 +150,6 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable, canEditRol
   profile: MintBotProfile; chooseStyle: boolean; reachable: boolean; editable: boolean; canEditRole: boolean;
 }) {
   const api = window.electronAPI.mintBot;
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const [name, setName] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [savedName,setSavedName] = useState(profile.name);
@@ -196,21 +195,24 @@ function GeneralSettings({ profile, chooseStyle, reachable, editable, canEditRol
     </div>
     {editable&&instanceId&&api.backgroundPersonalization&&<MiBoBackgroundPersonalization key={instanceId} instanceId={instanceId} section="memory"/>}
     {reachable && <>
-      {canEditRole && !editable && <div className="flex justify-end"><MintBotRoleButton key={instanceId} instanceId={instanceId} disabled={saving} /></div>}
-      <div className="flex items-center justify-between gap-3 text-left text-sm text-text-secondary">
-        <span>{uiText("memory.botDocument")}</span>
-        <button type="button" className="settings-action" aria-label={uiText("memory.botDocument")} onClick={() => setMemoryOpen(true)}>{uiText("assets.open")}</button>
-      </div>
+      {canEditRole && !editable && <MintBotWorkRules key={"rules-"+instanceId} instanceId={instanceId} disabled={saving} />}
+      <MiBoMemory key={instanceId} instanceId={instanceId} editable={editable}/>
     </>}
     {editable && <ConversationCompactionSetting key={profile.contextCompactionThresholdTokens} value={profile.contextCompactionThresholdTokens} />}
     {editable && <MintBotControls clearOnly />}
-    {reachable && memoryOpen && <PromptEditorDialog title={uiText("memory.botDocument")} onClose={() => setMemoryOpen(false)}>
-      <div className="settings-body flex flex-1 min-h-0 flex-col gap-4 overflow-y-auto px-6 py-4">
-        {editable&&instanceId&&api.backgroundPersonalization&&<MiBoBackgroundPersonalization instanceId={instanceId}/>}
-        <MemoryTab scope="bot" />
-      </div>
-    </PromptEditorDialog>}
   </>;
+}
+
+function MiBoMemory({instanceId, editable}: {instanceId?: string; editable: boolean}) {
+  const [opened, setOpened] = useState(false);
+  return <details className="min-w-0" onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
+    <SettingsSummary className="text-sm text-text-secondary">{uiText("memory.botDocument")}</SettingsSummary>
+    {opened && <div className="grid min-w-0 gap-3 pt-3">
+      {editable && instanceId && window.electronAPI.mintBot.backgroundPersonalization &&
+        <MiBoBackgroundPersonalization instanceId={instanceId}/>}
+      <MemoryTab scope="bot" />
+    </div>}
+  </details>;
 }
 
 function ModelSettings({ profile, instanceId }: { profile: MintBotProfile; instanceId?: string }) {
@@ -349,20 +351,19 @@ export function MintBotSettings({ profile, chooseStyle = false, reachable, canMa
     <div className="mintbot-settings-body">
       <h2>{uiText(section==="host"?"settings.workspace.host":"mintbot.settingsSection." + section)}</h2>
       {section === "general" && <MiBoHostUpdateSettings />}
-      <SectionContent section={section} profile={profile} chooseStyle={chooseStyle} reachable={reachable} canManage={canManage} canEditRole={canEditRole} instanceId={instanceId} legacy />
+      <SectionContent section={section} profile={profile} chooseStyle={chooseStyle} reachable={reachable} canManage={canManage} canEditRole={canEditRole} instanceId={instanceId} />
     </div>
   </section>;
 }
 
 
-function SectionContent({section,pluginLink,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,connection,onGuidedChat,initialHostAdd,onHostAddOpened,legacy=false}: {
-  section: MiBoSettingsSection; pluginLink?:MintBotAvailability["link"]; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; connection?: ConnectionTarget; onGuidedChat?: () => void; initialHostAdd?: "ssh"; onHostAddOpened?: () => void; legacy?: boolean;
+function SectionContent({section,pluginLink,profile,chooseStyle=false,reachable,canManage,canEditRole,instanceId,connection,onGuidedChat,initialHostAdd,onHostAddOpened}: {
+  section: MiBoSettingsSection; pluginLink?:MintBotAvailability["link"]; profile: MintBotProfile; chooseStyle?: boolean; reachable: boolean; canManage: boolean; canEditRole: boolean; instanceId?: string; connection?: ConnectionTarget; onGuidedChat?: () => void; initialHostAdd?: "ssh"; onHostAddOpened?: () => void;
 }) {
   const voiceApi=window.electronAPI.mintBot.voiceAlpha;
   return <>
-    {section === "host" && <>
-      <MintBotControls />
-      <MiBoDeviceSettings reachable={reachable} section="host" onGuidedChat={onGuidedChat} initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} />
+    {(section === "host" || section === "devices") && <>
+      <MiBoDeviceSettings controls={<MintBotControls />} reachable={reachable} section="all" onGuidedChat={onGuidedChat} initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} />
       <MiBoHostUpdateSettings />
     </>}
       {section === "general" && <>
@@ -384,7 +385,6 @@ function SectionContent({section,pluginLink,profile,chooseStyle=false,reachable,
       {section === "connections" && (reachable && canManage
         ? <MiBoConnectionsSettings onGuidedChat={onGuidedChat} target={connection} instanceId={instanceId} />
         : <p role="status">{uiText(reachable ? "mintbot.settingsNeedsManager" : "mintbot.linkOffline")}</p>)}
-      {section === "devices" && <MiBoDeviceSettings reachable={reachable} section={legacy ? "all" : "devices"} />}
   </>;
 }
 

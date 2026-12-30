@@ -1,19 +1,24 @@
+import { useRowMenu } from "../../../renderer/src/components/paper/RowMenu";
 import { ArrowDown, ArrowUp, BookHeart, Copy, Ellipsis, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePageMotion } from "../../../renderer/src/components/paper/motion";
-import { LifeHeader } from "../../../renderer/src/components/paper/Life";
-import { papers, type Book, type Paper, type PaperDoc, type Sheet } from "@shared/paper/model";
+import { EmptyTrash } from "../../../renderer/src/components/paper/Trash";
+import { LifeHeader, MoreMenu } from "../../../renderer/src/components/paper/Life";
+import { type Book, type PaperDoc, type Sheet } from "@shared/paper/model";
 import type { PaperItem } from "@shared/paper/client";
 import { Btn, Dialog, Sync, localDay, uid, useBack, usePaper } from "../../../renderer/src/components/paper/common";
+import { TemplateGallery } from "./TemplateGallery";
+import type { Template } from "./templates";
+import { JournalCreator } from "./JournalCreator";
 import { Art } from "./Artwork";
 import { copyLayer } from "./geometry";
 import { SheetEditor } from "./SheetEditor";
-import { Swatches } from "./JournalTools";
 import "./journal.css";
 
 type PageItem = PaperItem & { doc: Sheet };
 export function Journals() {
-  const { words: w, view, port, showError, appearance } = usePaper();
+  const rowMenu = useRowMenu();
+  const { words: w, view, port, showError } = usePaper();
   const transition = usePageMotion();
   const shelf = useRef<HTMLDivElement>(null);
   const scroll = useRef(new Map<string, number>());
@@ -22,8 +27,8 @@ export function Journals() {
   const [editBook, setEditBook] = useState<PaperItem>();
   const [trash, setTrash] = useState(false);
   const [menu, setMenu] = useState<PaperItem>();
+  const [initial, setInitial] = useState<Template>();
   const [creator, setCreator] = useState<"book" | "sheet">();
-  const [busy, setBusy] = useState(false);
   const books = view.items.filter((i): i is PaperItem & { doc: Book } => i.doc.kind === "book" && !i.doc.trashed);
   const book = books.find((i) => i.id === bookId);
   const pages = view.items
@@ -56,64 +61,14 @@ export function Journals() {
     }
   }, [view.ready, view.busy, view.items]);
   const removed = view.items.filter((i) => i.doc.trashed && ["book", "sticker", "sheet"].includes(i.doc.kind));
-  const [name, setName] = useState("");
-  const [color, setColor] = useState("#f7e9cd");
-  const [style, setStyle] = useState<Paper>("dots");
-  const [orientation, setOrientation] = useState<"portrait" | "square" | "landscape">("portrait");
-  function start(type: "book" | "sheet", item?: PaperItem) {
-    setName(item?.doc.title ?? "");
+  function start(type: "book" | "sheet", item?: PaperItem, template?: Template) {
+    setInitial(template);
     setEditBook(item);
-    const palette = {
-      classic: { book: "#527e65", sheet: "#fff9ed" },
-      mono: { book: "#44464a", sheet: "#f7f7f5" },
-      cream: { book: "#946846", sheet: "#fff8e9" },
-      air: { book: "#4569bd", sheet: "#ecf5ff" },
-    }[appearance.look];
-    setStyle(appearance.look === "air" || appearance.look === "mono" ? "plain" : "dots");
-    setOrientation("portrait");
-    setColor(item?.doc.kind === "book" ? item.doc.color : palette[type]);
     setCreator(type);
   }
   const save = (doc: PaperDoc, old?: PaperItem, key = old?.id ?? uid()) =>
     port.command({ type: "edit", id: key, doc, from: old?.doc });
   const emptyOrder = (sheets.at(-1)?.doc.order ?? 0) + 1;
-  async function create() {
-    if (busy) return;
-    setBusy(true);
-    const key = editBook?.id ?? uid();
-    try {
-      if (creator === "book") {
-        const old = editBook?.doc.kind === "book" ? editBook.doc : undefined;
-        await save({ ...old, kind: "book", title: name.trim() || w.defaultBook, color }, editBook, key);
-        setBook(key);
-      } else if (book) {
-        await save(
-          {
-            kind: "sheet",
-            title: name.trim(),
-            book: book.id,
-            date: localDay(),
-            order: emptyOrder,
-            width: orientation === "portrait" ? 900 : 1200,
-            height: orientation === "landscape" ? 900 : 1200,
-            paper: style,
-            color,
-            layers: [],
-            annotations: [],
-            applied: [],
-          },
-          undefined,
-          key,
-        );
-        setPage(key);
-      }
-      setCreator(undefined);
-    } catch (e) {
-      showError(e);
-    } finally {
-      setBusy(false);
-    }
-  }
   const goUp = () => {
     if (trash) setTrash(false);
     else if (pageId) setPage(undefined);
@@ -121,7 +76,7 @@ export function Journals() {
     else return false;
     return true;
   };
-  useBack(() => (page ? false : goUp()));
+  useBack(() => (page && !trash ? false : goUp()));
   function restore(item: PaperItem) {
     void save({ ...item.doc, trashed: false }, item).catch(showError);
   }
@@ -143,39 +98,54 @@ export function Journals() {
     );
     setMenu(undefined);
   }
-  if (page && book) {
+  const form = creator && <JournalCreator type={creator} initial={initial} editBook={editBook} parent={book?.id} last={sheets.at(-1)?.doc}
+    close={()=>setCreator(undefined)} created={(id,pageId)=>{
+      setCreator(undefined);
+      setBook(id);
+      setPage(pageId);
+    }}/>;
+  if (!trash && page && book) {
     const position = sheets.indexOf(page);
     return (
+      <>
       <SheetEditor
         key={page.id}
         item={page}
         bookName={book.doc.title}
+        recycle={() => setTrash(true)}
         shelf={() => returnToShelf(true)}
         exit={() => returnToShelf(false)}
         position={position}
         count={sheets.length}
         move={(by) => setPage(sheets[position + by]?.id)}
+        addPage={() => start("sheet")}
         cover={() => void save({ ...book.doc, cover: page.id }, book).catch(showError)}
       />
+      {form}
+      </>
     );
   }
   const rows = book ? sheets : books;
   return (
     <section className="pp-shelf">
+      {rowMenu.popup}
       <LifeHeader title={trash ? w.recycle : w.journal}>
-        {!trash && <Btn icon={Trash2} quiet label={w.recycle} onClick={() => setTrash(true)} />}
+        {trash && <EmptyTrash section="journal" />}
         {!trash && (
           <Btn icon={Plus} primary label={book ? w.newSheet : w.newBook} onClick={() => start(book ? "sheet" : "book")}>
             <span className="pp-desktop-label">{book ? w.newSheet : w.newBook}</span>
           </Btn>
         )}
+        {!trash && <MoreMenu>
+          <Btn icon={Trash2} label={w.recycle} onClick={()=>{setTrash(true)}}>{w.recycle}</Btn>
+        </MoreMenu>}
       </LifeHeader>
       <div className="pp-row js-shelf-info">
-        <strong className="pp-grow">{trash ? w.recycle : (book?.doc.title ?? w.allBooks)}</strong>
+        <strong className="pp-grow">{trash ? null : (book?.doc.title ?? w.allBooks)}</strong>
         <Sync />
       </div>
       {trash ? (
-        <div className="pp-scroll pp-stack">
+        <div className="pp-scroll pp-stack js-trash">
           {removed.length === 0 && <div className="pp-empty">{w.trashEmpty}</div>}
           {removed.map((i) => (
             <div key={i.id} className="pp-row pp-inset">
@@ -187,22 +157,24 @@ export function Journals() {
           ))}
         </div>
       ) : !rows.length ? (
-        <div className="pp-empty">
-          <BookHeart size={34} strokeWidth={1.5} />
-          <p>{book ? w.noSheet : w.noBook}</p>
-          <Btn icon={Plus} label={book ? w.newSheet : w.newBook} onClick={() => start(book ? "sheet" : "book")}>
-            {book ? w.newSheet : w.newBook}
-          </Btn>
+        <div className="pp-scroll journal-starters">
+          <h2>{w.life.templates}</h2>
+          <TemplateGallery date={localDay()} subject="coast" choose={key=>start(book?"sheet":"book",undefined,key)}/>
         </div>
       ) : (
         <div className="pp-scroll pp-books" ref={shelf}>
           {rows.map((row) => {
             const doc = row.doc;
             const children = pages.filter((i) => i.doc.book === row.id);
-            const sample = doc.kind === "sheet" ? doc : (children.find((i) => i.id === doc.cover) ?? children[0])?.doc;
+            // An untouched first page should not hide the chosen cover color.
+            const sample = doc.kind === "sheet" ? doc :
+              (children.find((i) => i.id === doc.cover) ?? children.find((i) => i.doc.layers.length > 0))?.doc;
             const title = doc.title || (doc.kind === "sheet" ? doc.date : w.defaultBook);
             return (
-              <article key={row.id}>
+              <article key={row.id} {...rowMenu.bind({
+                label: w.delete, confirm: title, hint: doc.kind === "book" ? w.removeBook : undefined,
+                run: () => save({ ...row.doc, trashed: true }, row),
+              })}>
                 <button
                   type="button"
                   data-journal-id={row.id}
@@ -283,40 +255,7 @@ export function Journals() {
           </div>
         </Dialog>
       )}
-      {creator && (
-        <Dialog
-          title={creator === "sheet" ? w.newSheet : editBook ? w.rename : w.newBook}
-          close={() => setCreator(undefined)}
-        >
-          <div className="pp-stack">
-            <input
-              aria-label={creator === "book" ? w.bookTitle : w.pageTitle}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={creator === "book" ? w.bookTitle : localDay()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) void create();
-              }}
-            />
-            {creator === "sheet" && (
-              <>
-                <div className="pp-row pp-wrap">
-                  {(["portrait", "square", "landscape"] as const).map((key) => (
-                    <Btn key={key} label={w[key]} active={orientation === key} onClick={() => setOrientation(key)} />
-                  ))}
-                </div>
-                <div className="pp-row pp-wrap">
-                  {papers.map((p) => (
-                    <Btn key={p} small label={w[p]} active={style === p} onClick={() => setStyle(p)} />
-                  ))}
-                </div>
-              </>
-            )}
-            <Swatches value={color} change={setColor} />
-            <Btn label={editBook ? w.save : w.create} primary disabled={busy} onClick={() => void create()} />
-          </div>
-        </Dialog>
-      )}
+      {form}
     </section>
   );
 }

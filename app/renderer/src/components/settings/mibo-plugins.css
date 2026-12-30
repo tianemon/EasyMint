@@ -43,7 +43,7 @@
 }
 .mp-item {
   margin-top: 10px;
-  background: var(--color-surface);
+  background: var(--field-idle);
   padding: 12px;
 }
 .mp-name,

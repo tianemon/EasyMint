@@ -13,7 +13,7 @@ type Deployment="local"|"remote";
 type AddMethod="choose"|"pair"|"ssh";
 type HostPickerProps={connection:MiBoLinkStatus;hosts:MiBoSavedHost[];busy:boolean;selecting?:boolean;
   onSelect(instanceId:string|null):void;renderPairing(onDone:()=>void):ReactNode;onGuidedChat?():void;
-  localOptions?:ReactNode;initialHostAdd?:"ssh";onHostAddOpened?():void;onConfigureSsh?():void};
+  controls?:ReactNode;connectionActions?:ReactNode;localOptions?:ReactNode;initialHostAdd?:"ssh";onHostAddOpened?():void;onConfigureSsh?():void};
 
 // Early desktop status payloads may have an address before they expose a mode.
 function deploymentOf(connection:MiBoLinkStatus):Deployment|undefined{
@@ -66,7 +66,7 @@ function AddOverSsh({busy,onGuidedChat,onConfigureSsh}:Pick<HostPickerProps,"bus
   </div>;
   return <div className="mintbot-setting-field">
     <label htmlFor={id}>{label("chooseSsh")}</label>
-    <Select id={id} block aria-label={label("chooseSsh")} value={selectedProfile?.id??""} placeholder={label("chooseSsh")} disabled={blocked}
+    <Select id={id} borderless block aria-label={label("chooseSsh")} value={selectedProfile?.id??""} placeholder={label("chooseSsh")} disabled={blocked}
       options={profiles.map(server=>({value:server.id,label:server.label}))} onChange={setSelected}/>
     <div className="mintbot-device-actions">
       <button type="button" className="settings-action btn-accent" disabled={blocked||!selectedProfile} onClick={()=>void deploy()}>{label("deploy")}</button>
@@ -87,7 +87,7 @@ function RemoteDeployment({connection,hosts,busy,onSelect,renderPairing,onGuided
   return <>
     <div className="mintbot-setting-field">
       <label htmlFor={id}>{label("address")}</label>
-      <Select id={id} block value={active??""} aria-label={label("address")} placeholder={connectedToRemote?connection.address??label("chooseHost"):label("chooseHost")} disabled={busy}
+      <Select id={id} borderless block value={active??""} aria-label={label("address")} placeholder={connectedToRemote?connection.address??label("chooseHost"):label("chooseHost")} disabled={busy}
         triggerLeading={connectedToRemote&&state.online&&connection.address?<OnlineDot/>:undefined}
         options={[...addresses.map(host=>({value:host.instanceId,label:host.address})),{value:ADD_HOST,label:label("addHost")}]}
         onChange={value=>{
@@ -97,7 +97,7 @@ function RemoteDeployment({connection,hosts,busy,onSelect,renderPairing,onGuided
         }}/>
       {connectedToRemote&&(!state.online||!connection.address)&&<small role="status">{state.text}</small>}
     </div>
-    {adding&&<section aria-labelledby={addId} className="mintbot-device-editor border-t border-border pt-3">
+    {adding&&<section aria-labelledby={addId} className="mintbot-device-editor pt-3">
       <div className="mintbot-device-actions mintbot-device-header">
         <h3 id={addId}>{label("addHost")}</h3>
         <button type="button" className="settings-action" onClick={adding==="choose"?finish:()=>setAdding("choose")}>
@@ -124,30 +124,39 @@ export function MiBoHostPicker(props:HostPickerProps){
 
   const activeLocal=current==="local";
   const state=linkState(connection);
-  return <section className="mintbot-device-editor">
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <h3 id={group}>{label("deployment")}</h3>
-      <div role="radiogroup" aria-labelledby={group} className="flex flex-wrap items-center gap-4">
-        {(["local","remote"] as const).map(value=><label key={value} className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
-          <input type="radio" name={group} value={value} checked={mode===value} disabled={busy}
-            className="accent-[var(--color-accent)]" onChange={()=>setChoice({from:current,mode:value})}/>
-          {label(value)}
-        </label>)}
+  return <>
+    <div className="mh-group">
+      <div className="mh-heading">{uiText("mintbot.host.connectionGroup")}</div>
+      <div className={mode==="local" && activeLocal ? "mh-card mh-current" : "mh-card"}>
+        {props.controls}
+        <section className="mintbot-device-editor">
+          <div className="mh-row">
+            <h3 id={group}>{label("deployment")}</h3>
+            <div role="radiogroup" aria-labelledby={group} className="mh-choice">
+              {(["local","remote"] as const).map(value=><label key={value} className="flex w-fit cursor-pointer items-center gap-2 text-xs font-medium text-text-primary">
+                <input type="radio" name={group} value={value} checked={mode===value} disabled={busy}
+                  className="sr-only" onChange={()=>setChoice({from:current,mode:value})}/>
+                <span>{label(value)}</span>
+              </label>)}
+            </div>
+          </div>
+          {mode==="local"?<>
+            <div className="mintbot-device-actions mintbot-device-header">
+              <div className="mintbot-device-address">
+                {activeLocal&&state.online&&<OnlineDot/>}
+                <span>{activeLocal&&connection.address?connection.address:label("thisComputer")}</span>
+                {(!activeLocal||!state.online)&&<small role="status">{activeLocal?state.text:label("localNotConnected")}</small>}
+              </div>
+              {!activeLocal&&<button type="button" className="settings-action" disabled={busy} onClick={()=>onSelect(null)}>
+                {label("startLocal")}
+              </button>}
+            </div>
+          </>:<RemoteDeployment {...props}/>}
+          {selecting&&<small role="status">{label("checkingHost")}</small>}
+        </section>
+        {props.connectionActions}
       </div>
     </div>
-    {mode==="local"?<>
-      <div className="mintbot-device-actions mintbot-device-header">
-        <div className="mintbot-device-address">
-          {activeLocal&&state.online&&<OnlineDot/>}
-          <span>{activeLocal&&connection.address?connection.address:label("thisComputer")}</span>
-          {(!activeLocal||!state.online)&&<small role="status">{activeLocal?state.text:label("localNotConnected")}</small>}
-        </div>
-        {!activeLocal&&<button type="button" className="settings-action" disabled={busy} onClick={()=>onSelect(null)}>
-          {label("startLocal")}
-        </button>}
-      </div>
-      {activeLocal&&localOptions}
-    </>:<RemoteDeployment {...props}/>}
-    {selecting&&<small role="status">{label("checkingHost")}</small>}
-  </section>;
+    {mode==="local" && activeLocal && localOptions}
+  </>;
 }

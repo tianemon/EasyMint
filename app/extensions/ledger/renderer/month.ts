@@ -54,3 +54,10 @@ export function monthReports(rows: Row[], month: string, today = localDay()) {
   });
 }
 export type MonthReport = ReturnType<typeof monthReports>[number];
+
+/** Chat receives stable references only. Notes, accounts and amounts stay in the ledger. */
+export function ledgerDraft(rows: readonly Row[], title: string, labels: Record<Row["kind"], string>, voidLabel: string) {
+  return [title, ...rows.map((r, i) =>
+    `${i + 1}. ${r.date} · ${labels[r.kind]}${r.voided ? " · " + voidLabel : ""} · ${r.id} (v${r.revision})`
+  ), ""].join("\n");
+}

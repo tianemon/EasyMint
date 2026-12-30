@@ -22,7 +22,6 @@ import {
   type Submission,
 } from "@shared/paper/model";
 import type { PaperItem, PaperPort, PaperView } from "@shared/paper/client";
-import type { PaperAppearance } from "@shared/paper/appearance";
 import copy from "./copy.json";
 
 export type Words = typeof copy.zh;
@@ -35,10 +34,9 @@ interface Environment {
   words: Words;
   showError: (error: unknown) => void;
   saveFile: SaveFile;
+  pickFiles?: (dir: string) => Promise<void>;
   onChat: (draft?: string) => void;
   goBack: () => void;
-  appearance: PaperAppearance;
-  setAppearance: (value: PaperAppearance) => void;
   dark: boolean;
   backStack: Set<() => boolean>;
   mobile: boolean;
@@ -338,7 +336,7 @@ function editorCopy(item: PaperItem) {
 
 /** The UI can get ahead of the last committed IDB / SQLite transaction. Only
  * reconcile external edits when the newest local edit has been acknowledged. */
-export function useDraft<T extends PaperDoc>(item: PaperItem) {
+export function useDraft<T extends PaperDoc>(item: PaperItem, composing = false) {
   const { port, showError } = usePaper();
   const [value, setValue] = useState(() => editorCopy(item) as T);
   const current = useRef(value);
@@ -361,7 +359,7 @@ export function useDraft<T extends PaperDoc>(item: PaperItem) {
       current.current = next;
       setValue(next);
       void port
-        .command({ type: "draft", id: item.id, doc: next, from })
+        .command({ type: "draft", id: item.id, doc: next, from, composing })
         .catch((error) => {
           // Storage errors already have a per-document retry in the workspace.
           if (!port.view().items.some((row) => row.id === item.id && row.draft)) showError(error);
@@ -370,7 +368,7 @@ export function useDraft<T extends PaperDoc>(item: PaperItem) {
           if (--pending.current === 0) setWritten((v) => v + 1);
         });
     },
-    [item.id, port, showError],
+    [item.id, port, showError, composing],
   );
   return { value, current, update };
 }

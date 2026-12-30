@@ -431,14 +431,6 @@
   color: var(--color-text-primary);
   background: var(--color-surface-hover);
 }
-.em-menu-icon {
-  display: inline-flex;
-  margin-inline-end: 8px;
-}
-[data-context-menu][data-anchored] {
-  padding-block: 4px;
-  min-width: 146px;
-}
 .em-inline-page {
   width: 100%;
   min-height: 40px;

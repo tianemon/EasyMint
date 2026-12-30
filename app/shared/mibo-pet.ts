@@ -1,3 +1,5 @@
+import {desktopRoutines} from "./mibo-pet-routines";
+
 // Only these primitives travel from the host to the isolated renderer.
 export const petAvatars = ["maid","energy","overtime","builder","teacher","catgirl"] as const;
 export type PetAvatar = typeof petAvatars[number];
@@ -66,7 +68,9 @@ export function sequence(...actions:PetAction[]):PetPerformance {
 
 // MCP macros compile down to the same portable verbs. No status, transfer, code or pose parameters.
 export const petPresets = ["greet", "peek", "high_five", "take_seat"] as const;
-export const petCommands = [...petActions, ...petPresets] as const;
+export const desktopPresets=[...petPresets,"thank_you","ponder","cheer_on","goodnight"] as const;
+export type DesktopPreset=typeof desktopPresets[number];
+export const petCommands = [...petActions, ...desktopPresets] as const;
 export function petRepertoire(avatar:PetAvatar, persona:PetPersona) {
   const signature:Record<PetAvatar,PetAction[]> = {
     maid:["bow","smile"], energy:["wave","smile"], overtime:["blink","nod"],
@@ -100,26 +104,20 @@ export function localPet(touch:PetTouch,index:number,avatar:PetAvatar="maid"):Pe
   const beat=index%3;
   if(part==="chair"){
     // The stage keeps the existing seat underneath this acknowledgement.
-    return {steps:index%2===0?[nod,wave]:[
+    return {steps:index%2===0?[{...nod,intensity:.64},{...wave,side,intensity:.76}]:[
       {action:"glance",target:"down",durationMs:380,intensity:.8},
       {action:"offer_hand",durationMs:740,holdMs:150,parallel:[smile,{action:"tilt",intensity:.46}]},
     ]};
   }
   if(part==="body"){
     if(beat===1)return sequence("surprise");
+    if(index>=3&&beat===2&&avatar!=="energy"&&avatar!=="builder")return sequence("sulk");
     if(beat===2)return sequence("angry");
-    return {steps:[
-      {action:"chair_in",durationMs:510,parallel:[{action:"glance",target:"down",intensity:.78}]},
-      {action:"sit",durationMs:580,holdMs:130},
-      {action:"look_away",durationMs:330,holdMs:210},
-      {action:"look_back",durationMs:365,parallel:[smile]},
-      {action:"wait",durationMs:850,parallel:[smile,{action:"tilt",intensity:.4}]},
-      {action:"stand",durationMs:530},
-      {action:"chair_out",durationMs:450,parallel:[{action:"nod",intensity:.62}]},
-    ]};
+    return {steps:desktopRoutines(avatar,persona).take_seat};
   }
   if(part==="hand"){
-    if(beat===1)return {steps:[{action:"blink",durationMs:180,side:upbeat?"left":"both"},wave]};
+    if(beat===1)return {steps:[{action:"blink",durationMs:upbeat?245:183,side:upbeat?"left":"both"},wave]};
+    if(index>=3&&beat===0)return {steps:desktopRoutines(avatar,persona).high_five};
     if(beat===2)return sequence("joy");
     return {steps:[
       {action:"glance",target:"down",durationMs:280,intensity:.64},
@@ -129,18 +127,11 @@ export function localPet(touch:PetTouch,index:number,avatar:PetAvatar="maid"):Pe
   }
   if(beat===1)return sequence("shy");
   if(beat===2){
-    const signature=petRepertoire(avatar,persona).greet;
     const greeting:Record<PetPersona,[string,string]>={
       free:["嗯？","Hm?"],lively:["嗨！","Hi!"],gentle:["我在听呢","I’m listening"],
       cool:["嗯。","Hey."],witty:["又被你逮到了","Caught me again"],professional:["收到","Noted"],
     };
-    return {bubble:greeting[persona][touch.locale==="zh"?0:1],steps:signature.map((action):PetStep=>{
-      if(action==="wave")return wave;
-      if(action==="nod")return nod;
-      if(action==="tilt")return ask;
-      if(action==="bow")return {action,durationMs:710,holdMs:90,parallel:[smile]};
-      return {action};
-    })};
+    return {bubble:greeting[persona][touch.locale==="zh"?0:1],steps:desktopRoutines(avatar,persona).greet};
   }
   switch(persona){
     case "cool":return {steps:[{action:"look_away",durationMs:300},{action:"wait",durationMs:360},

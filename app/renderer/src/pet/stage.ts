@@ -1,11 +1,12 @@
 import {petFrames} from "./frame-loop";
-import {DirectionalLight,HemisphereLight,OrthographicCamera,Scene,Vector3,WebGLRenderer} from "three";
+import {DirectionalLight,HemisphereLight,OrthographicCamera,Scene,WebGLRenderer} from "three";
 import type {CompanionActorAPI} from "@shared/mibo-desktop-companion";
 import {petAvatar,sequence,type PetPerformance,type PetPart,type PetReply} from "@shared/mibo-pet";
 import {disposeObject,loadPetRig} from "./rig";
+import {PetAttention} from "./attention";
 import {PetActivity} from "./activity";
-import {PetScore,throwPose} from "./score";
-import {screenPetBeats} from "./screen-effect-score";
+import {throwPose} from "./score";
+import {projectContacts} from "./screen-effect-score";
 import {exitAt} from "@shared/mibo-file-throw";
 
 export class PetStageCancelled extends Error {}
@@ -38,6 +39,8 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
   const reduced=matchMedia("(prefers-reduced-motion: reduce)");
   let rev=0,closed=false,pass=false;
   const activity=new PetActivity(petAvatar(params.get("style")??undefined));
+  const attention=new PetAttention();
+  let pointerChanged=false;
   let toss:number|undefined;
   const anchors=rig.throwAnchors(camera);
   let mouse:{x:number;y:number}|undefined;
@@ -60,30 +63,22 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
   function playScreenEffects(plan:PetPerformance,originTime:number){
     cancelScreenEffects();
     if(reduced.matches||!bridge.petScreenEffect)return;
-    // Keep an overlay alive only around the actual contact. Hidden or throttled
-    // actor windows must never replay a decorative effect late.
-    const beats=screenPetBeats(plan);
-    const score=beats.some(({kind})=>kind==="fracture")?new PetScore(plan):undefined;
-    for(const beat of beats){
-      // Sample the same choreography as the renderer, including the action's intensity.
-      // The next paint always sets its own pose before rendering.
-      let strike:Vector3|undefined;
-      if(beat.kind==="fracture"&&score){
-        rig.animate(score.sample(beat.at),0);
-        strike=rig.hammerImpact()?.project(camera);
-      }
+    const contacts=projectContacts(plan,(pose,kind,second)=>{
+      rig.animate(pose,0);
+      return rig.screenContact(kind,second)?.project(camera);
+    });
+    for(const beat of contacts){
       const show=()=>{
         const delay=originTime+beat.at-Date.now();
         if(closed||dragging()||document.hidden||reduced.matches||delay< -90)return;
         const box=canvas.getBoundingClientRect();
-        const pos=beat.kind==="fracture"?strike:
-          (beat.kind==="tap"?new Vector3(-.6,5.55,3.6):new Vector3(0,5,2)).applyMatrix4(rig.stage.matrixWorld).project(camera);
-        if(!pos)return;
+        const pos=beat.origin;
         const ratio=(value:number,size:number)=>Math.max(0,Math.min(1,value/size));
         overlayRequested=true;
         void bridge.petScreenEffect?.({kind:beat.kind,
-          origin:{x:ratio(box.left+(pos.x+1)*box.width*.5,innerWidth),
-            y:ratio(box.top+(1-pos.y)*box.height*.5,innerHeight)},
+          origin:{x:ratio(box.left+pos.x*box.width,innerWidth),
+            y:ratio(box.top+pos.y*box.height,innerHeight)},
+          radius:beat.radius*Math.min(box.width,box.height)/Math.min(innerWidth,innerHeight),
           delay:Math.min(800,Math.max(0,delay)),
         }).catch(()=>false);
       };
@@ -94,6 +89,7 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
   }
   function play(plan:PetPerformance,source:PetReply["source"]="local",chairTap=false){
     if(closed||dragging()||toss!==undefined)return;
+    attention.clear();
     modelPlaying=source==="model";
     activity.perform(plan,performance.now(),chairTap);frames.wake();
     playScreenEffects(plan,Date.now());
@@ -118,6 +114,13 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     if((pixel[3]??0)<32)return;
     return rig.hit(u*2-1,1-v*2,camera);
   }
+  function notice(now:number,part?:PetPart){
+    if(!mouse||toss!==undefined||reduced.matches||activity.active(now)||dragging())return;
+    const rect=canvas.getBoundingClientRect();
+    if(!rect.width||!rect.height)return;
+    attention.aim(((mouse.x-rect.left)/rect.width-.5)*4.2,(.45-(mouse.y-rect.top)/rect.height)*3.75,now,part);
+    frames.wake();
+  }
   function size(){
     const width=Math.max(1,Math.min(container.clientWidth,container.clientHeight));
     renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
@@ -127,27 +130,34 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
   const observer=new ResizeObserver(size);
   function paint(now:number){
     if(dragging()){
-      cancelTouch();cancelScreenEffects();activity.interrupt();rev++;
+      cancelTouch();attention.clear();cancelScreenEffects();activity.interrupt();rev++;
       window.clearTimeout(timer);bubble.hidden=true;
     }
     const age=toss===undefined?Infinity:Date.now()-toss;
     if(age>exitAt)toss=undefined;
     if(age>=0&&toss!==undefined)rig.animate(throwPose(age),0);
-    else rig.animate(activity.sample(now),reduced.matches?0:now);
+    else{
+      const pose=activity.frame(now,reduced.matches);
+      if(reduced.matches||activity.active(now))attention.clear();
+      else attention.apply(pose,now);
+      rig.animate(pose,reduced.matches?0:now);
+    }
     renderer.render(scene,camera);
     if(mouse&&!dragging()){
       previousPoint=cursorPart(mouse.x,mouse.y);
+      if(previousPoint&&pointerChanged)notice(now);
+      pointerChanged=false;
       setPass(!previousPoint);
     }
   }
-  const frames=petFrames(reduced,now=>toss!==undefined||activity.active(now),paint,
+  const frames=petFrames(reduced,now=>toss!==undefined||activity.active(now)||attention.active(now),paint,
     ()=>toss!==undefined||!reduced.matches?60:30);
   function move(event:MouseEvent){
     mouse={x:event.clientX,y:event.clientY};
-    frames.wake();
+    pointerChanged=true;frames.wake();
   }
   function leave(){
-    mouse=undefined;previousPoint=undefined;
+    mouse=undefined;previousPoint=undefined;pointerChanged=false;
     if(!dragging())setPass(true);
   }
   function touch(event:MouseEvent){
@@ -160,6 +170,7 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     // before we can distinguish a single tap from a double-click.
     cancelTouch();
     if(event.detail===0){react(part,id);return;}
+    notice(performance.now(),part);
     pendingTouch=window.setTimeout(()=>{
       pendingTouch=undefined;
       if(!closed&&!dragging()&&toss===undefined&&id===rev)react(part,id);
@@ -174,6 +185,9 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
       if(!closed&&id===rev&&reply)play(reply.performance,reply.source,part==="chair"&&reply.source!=="model");
     }).catch(()=>{if(!closed&&id===rev)play(sequence("nod"),"fallback");}).finally(()=>window.clearTimeout(ack));
   }
+  function cancelHiddenEffects(){
+    if(document.hidden||reduced.matches){attention.clear();cancelScreenEffects();}
+  }
   const off=bridge.onPetPerformance(plan=>{
     rev++;
     if(plan){play(plan,"model");return;}
@@ -183,7 +197,7 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     window.clearTimeout(timer);bubble.hidden=true;bubble.textContent="";
   });
   const offFlight=bridge.onPetFlight(start=>{
-    toss=start??undefined;rev++;frames.wake();
+    attention.clear();toss=start??undefined;rev++;frames.wake();
     cancelScreenEffects();
     window.clearTimeout(timer);bubble.hidden=true;
     activity.interrupt();
@@ -201,6 +215,8 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     if(closed)return;
     closed=true;rev++;cancelTouch();cancelScreenEffects();
     window.clearTimeout(timer);frames.dispose();
+    document.removeEventListener("visibilitychange",cancelHiddenEffects);
+    reduced.removeEventListener("change",cancelHiddenEffects);
     observer.disconnect();off();offFlight();offActivity?.();
     window.removeEventListener("mousemove",move);
     document.removeEventListener("mouseleave",leave);
@@ -224,6 +240,8 @@ export async function mountPet(container:HTMLElement,bridge:CompanionActorAPI,pa
     document.addEventListener("mouseleave",leave);
     canvas.addEventListener("webglcontextlost",lost);
     window.addEventListener("pagehide",dispose,{once:true});
+    document.addEventListener("visibilitychange",cancelHiddenEffects);
+    reduced.addEventListener("change",cancelHiddenEffects);
     setPass(true);
     frames.wake();
     return {touch,cancelTouch,dispose};

@@ -76,3 +76,11 @@
   display: grid;
   gap: 8px;
 }
+
+.pp-root .lib-page {width:min(100%,960px);margin-inline:auto;padding:0 var(--page-inset) 20px}
+.pp-root[data-look] .lib-page .life-heading {padding-inline:0}
+.pp-root .lib-tools {gap:8px;margin-bottom:4px}
+.pp-root .lib-search {max-width:420px;height:36px;padding:0 12px;gap:8px;border-radius:18px}
+.pp-root .lib-search input {min-width:0;background:transparent;padding:0;line-height:20px;font-size:13px}
+.pp-root .lib-tools .pp-btn {min-height:36px;border-radius:18px}
+.pp-root[data-look] .lib-page .life-actions .pp-primary {border-radius:20px;padding-inline:14px;background:var(--pp-solid);color:var(--pp-inverse)}

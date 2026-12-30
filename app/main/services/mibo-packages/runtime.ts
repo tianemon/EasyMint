@@ -308,13 +308,17 @@ export class PackageRuntime {
       ),
     }));
   }
+  private featureEntries(manifest: Artifact["manifest"]) {
+    if (this.target !== "mibo.personal") return {};
+    return { featureCommands: manifest.placements.filter(p => p.slot === "mibo.features").map(p => p.command) };
+  }
   private async build(project: unknown, dependencies: boolean, guard: () => void, signal?: AbortSignal) {
     try {
       const built = await compileProject(project, dependencies, guard, signal,this.target);
       guard();
       const hash = this.store.stage(built);
       this.store.record(built.manifest.id, "build", hash);
-      return candidate(built, hash);
+      return { ...candidate(built, hash), ...this.featureEntries(built.manifest) };
     } catch (error) {
       const parsed = z.object({ manifest: z.object({ id: pluginId }) }).safeParse(project);
       if (!this.closed && parsed.success) this.store.record(parsed.data.manifest.id, "build-error", String(error));
@@ -474,7 +478,7 @@ export class PackageRuntime {
         return portable(this.artifact(get(q.id)));
       case "install": {
         const item = this.store.install(q.digest, q.revision, q.enabled);
-        return { ...describe(item), digest: item.digest };
+        return { ...describe(item), digest: item.digest, ...this.featureEntries(item.manifest) };
       }
       case "rollback":
         return describe(this.store.rollback(q.id, q.revision, q.version));

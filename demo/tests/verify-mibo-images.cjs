@@ -59,6 +59,13 @@ const { chromium } = require(process.env.EM_PLAYWRIGHT_MODULE || "playwright-cor
     await page.keyboard.press("Escape");
     for (const name of ["设置", "MiBo", "模型与工具"])
       await page.getByRole("button", { name, exact: true }).first().click();
+    const hostKey=page.locator("#mintbot-host-key-tavily");
+    await hostKey.waitFor();
+    assert.equal(await hostKey.getAttribute("placeholder"),"•".repeat(29));
+    assert.equal(await hostKey.inputValue(),"");
+    assert.equal(await page.locator("#mintbot-host-key-tavily + button").count(),0);
+    await page.getByRole("button",{name:"Tavily API Key 的存储位置"}).click();
+    await page.getByText(/密钥保存在当前 MiBo 主机/).filter({visible:true}).first().waitFor();
     const provider = page.getByLabel("默认生图供应商").first();
     await provider.waitFor();
     const card=page.locator(".mibo-tool-group").filter({has:page.getByRole("heading",{name:"图像生成",exact:true})});

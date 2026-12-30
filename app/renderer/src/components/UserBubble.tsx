@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Send } from "lucide-react";
+import { Forward, Send } from "lucide-react";
 import { isImagePath } from "@shared/image-files";
 import { uiText, useUiLocale } from "../lib/i18n";
 import { readChatAttachmentImage, type AttachItem, type ChatMessage } from "./chat-utils";
@@ -82,6 +82,11 @@ export function UserBubble({ msg, editing, draft, editDisabledReason, onStartEdi
   const hasAttachments = !!msg.attaches?.length;
   return (
     <div className="flex min-w-0 flex-col items-end">
+      {!msg.customType && msg.details?.source === "mintbot" && (
+        <span className="mb-1 inline-flex items-center gap-1 text-xs text-text-secondary select-none">
+          <Forward size={13} aria-hidden="true" />{uiText("ui.ChatPanel.miboForwarded")}
+        </span>
+      )}
       {hasAttachments && <UserMessageAttachments files={msg.attaches!} onPreview={onViewImage} />}
       {(isEditing || msg.text) && (
         <div className={`msg-bubble-user rounded-[var(--radius-lg)] rounded-br-[4px] px-[14px] py-1.5 leading-[1.55] overflow-hidden min-w-0 max-w-full [overflow-wrap:anywhere]${hasAttachments ? " mt-2" : ""}`}>

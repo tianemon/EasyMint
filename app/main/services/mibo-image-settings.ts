@@ -44,7 +44,7 @@ export function miBoImageSettings(host: Store, local: boolean) {
       ...state,
       nativeAi: {
         ...images,
-        customImages: images.customImages?.map((e) => ({ ...e, apiKey: "", keyConfigured: !!e.apiKey })),
+        customImages: images.customImages?.map((e) => ({ ...e, apiKey: "", keyConfigured: !!e.apiKey, keyLength: e.apiKey?.length ?? 0 })),
       },
       apiProviders: {
         ...apiProviders,
@@ -62,6 +62,7 @@ export function miBoImageSettings(host: Store, local: boolean) {
               models: [],
               apiKey: "",
               keyConfigured: !!c.apiKey,
+              keyLength: c.apiKey?.length ?? 0,
             },
           ]),
         ),

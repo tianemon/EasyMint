@@ -45,7 +45,7 @@ export function ImageRecoveryDialog({ candidates, onCancel, onConfirm, mode = "r
         <p className="text-xs text-text-secondary leading-relaxed mb-3">
           {uiText("ui.ImageRecoveryDialog.selectedImagesWillNoLongerBeSent")}{mode === "retry" ? uiText("ui.ImageRecoveryDialog.theFailedTurnWillBeRewoundAnd") : ""}
         </p>
-        {candidates.length > 0 ? <div className="max-h-64 overflow-y-auto rounded-[var(--radius-lg)] border border-border divide-y divide-border">
+        {candidates.length > 0 ? <div className="max-h-64 overflow-y-auto rounded-[var(--radius-lg)] em-inset">
           {candidates.map((entry) => (
             <label key={entry.entryId} className="flex gap-2 items-start px-3 py-2 cursor-pointer hover:bg-surface-hover">
               <input
@@ -74,7 +74,7 @@ export function ImageRecoveryDialog({ candidates, onCancel, onConfirm, mode = "r
         <div className="text-xs text-text-muted mt-2">{totals.images > 0 ? uiText("ui.ImageRecoveryDialog.historicalImagesSelectedReducingAboutOfImage", { v0: totals.images, v1: sizeLabel(totals.bytes) }) : uiText("ui.ImageRecoveryDialog.noHistoricalImagesSelected")}</div>
         {error && <p className="text-xs text-danger mt-2" role="alert">{appText(error)}</p>}
         <div className="flex gap-2 justify-end mt-4">
-          <button type="button" disabled={working} className="px-4 py-1.5 text-xs rounded-[var(--radius-lg)] bg-surface-alt border border-border text-text-secondary hover:text-text-primary" onClick={onCancel}>{uiText("common.cancel")}</button>
+          <button type="button" disabled={working} className="px-4 py-1.5 text-xs rounded-[var(--radius-lg)] bg-surface-alt hover:bg-surface-hover focus-visible:bg-surface-hover text-text-secondary hover:text-text-primary" onClick={onCancel}>{uiText("common.cancel")}</button>
           <button type="button" disabled={working || (selected.size === 0 && !omitCurrentImages)} className="px-4 py-1.5 text-xs rounded-[var(--radius-lg)] btn-accent disabled:opacity-50" onClick={() => { void submit(); }}>
             {working ? uiText("ui.ImageRecoveryDialog.cleaningUp") : mode === "retry" ? selected.size === 0 ? uiText("ui.ImageRecoveryDialog.retryWithPaths") : uiText("ui.ImageRecoveryDialog.cleanUpAndRetry") : uiText("ui.ImageRecoveryDialog.cleanUpSelectedImages")}
           </button>

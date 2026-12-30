@@ -1,5 +1,6 @@
 import type {MintBotCompanionState} from "@shared/mintbot";
 import type {PetAvatar,PetPerformance,PetStep} from "@shared/mibo-pet";
+import {idleAccent} from "./idle";
 import {neutral,PetScore,type Pose} from "./score";
 
 type Phase=MintBotCompanionState["phase"];
@@ -18,23 +19,23 @@ function choreography(cue:Cue,avatar:PetAvatar):PetPerformance{
   const accent={...signature[avatar],durationMs:680};
   switch(cue){
     case "working":return {steps:[
-      {action:"nod",durationMs:355,intensity:.7},
+      {action:"nod",durationMs:355,intensity:.7,parallel:[{action:"blink",intensity:.64}]},
       {action:"glance",target:"down",parallel:[{action:"offer_hand",intensity:.35}],durationMs:640},
     ]};
     case "reviewing":return {steps:[
-      {action:"glance",target:"left",durationMs:440,intensity:.68},
-      {action:"glance",target:"right",durationMs:560,intensity:.55,parallel:[{action:"blink"}]},
+      {action:"glance",target:"left",durationMs:440,intensity:.68,holdMs:95},
+      {action:"glance",target:"right",durationMs:612,intensity:.55,parallel:[{action:"offer_hand",intensity:.205}]},
     ]};
     case "waiting":return {steps:[
       {action:"tilt",intensity:.64,parallel:[{action:"offer_hand",side:"right",intensity:.58}],holdMs:220},
-      {action:"blink",durationMs:210},
+      {action:"blink",durationMs:208,parallel:[{action:"nod",intensity:.22}]},
     ]};
-    case "completed":return {steps:[accent,{action:"smile",durationMs:650,holdMs:145}]};
+    case "completed":return {steps:[accent,{action:"smile",durationMs:650,holdMs:145,intensity:avatar==="overtime"?.64:.91}]};
     case "failed":return {steps:[
       {action:"glance",target:"down",parallel:[{action:"bow",intensity:.67}],holdMs:230},
       {action:"nod",durationMs:490,intensity:.55},
     ]};
-    case "idle":return {steps:[{action:"blink"},{action:"nod",durationMs:420,intensity:.5}]};
+    case "idle":return {steps:[{action:"nod",durationMs:546,intensity:.47,parallel:[{action:"blink"}]}]};
   }
 }
 
@@ -114,6 +115,11 @@ export class PetActivity {
     if(this.cue==="failed")p.sad=.72*Math.sin(Math.PI*elapsed/this.transition.length);
     // Ease out of the previous pose and settle into the current one, once.
     return mix(held,p,Math.min(elapsed,this.transition.length-elapsed)/160);
+  }
+  frame(now:number,reduced:boolean){
+    const pose=this.sample(now);
+    if(!reduced&&!this.active(now))idleAccent(pose,now,this.avatar,this.phase==="idle");
+    return pose;
   }
   sample(now:number){
     const base=this.background(now);

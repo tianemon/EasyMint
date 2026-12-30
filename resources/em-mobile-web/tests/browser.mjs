@@ -4,3 +4,4 @@ await import('./message-actions.test.mjs');
 await import('./message-markdown.test.mjs');
 await import('./generated-images.test.mjs');
 await import('./worker-runtime.test.mjs');
+await import('./project-cards.test.mjs');

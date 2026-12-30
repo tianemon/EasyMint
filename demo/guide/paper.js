@@ -153,6 +153,7 @@ export function paperSample(changed, post, extensions, cover) {
   function libraryRequest(q){
     const p=q.path||"";
     const row=([path,data])=>({path,name:path.split("/").at(-1),size:data?.length||0,kind:data===null?"folder":/\.(png|jpg|gif)$/i.test(path)?"image":"document",modified:Date.now(),version:"1"});
+    if(q.method==="empty-trash"){for(const id of q.ids)bin.delete(id);return {removed:q.ids.length}}
     if(q.method==="list"){
       const prefix=p?p+"/":"";
       const rows=(q.trash?[...bin].map(([trashId,entries])=>({...row(entries[0]),trashId})):
@@ -190,8 +191,26 @@ export function paperSample(changed, post, extensions, cover) {
     {date:day, kind:"expense", amount:"68.00",category:"餐饮",note:"午饭"},
     {date:day, kind:"expense", amount:"32.00",category:"交通",note:"打车"},
   ].map(row=>({...row,id:key(),currency:"CNY",revision:1,voided:false}));
+  const timed = [];
   return (input) => {
     switch (input.action) {
+      case "schedule-list": return {enabled:true,generation:"demo",tasks:timed};
+      case "schedule-reminder": {
+        const record={id:key(),title:input.text,revision:1,state:"active",kind:"reminder",nextAt:null,schedule:input.timing};
+        timed.push(record);
+        return record;
+      }
+      case "schedule-state": {
+        const plan=timed.find(row=>row.id===input.id);
+        plan.state=({pause:"paused",resume:"active",end:"ended"})[input.change];
+        plan.revision++;
+        return plan;
+      }
+      case "empty-trash": {
+        for(const {id,rev} of input.entries) write(id,{kind:input.section==="notes"?"folder":"book",title:"",purged:true,trashed:true},rev+1);
+        changed();
+        return input.entries.length;
+      }
       case "library": return libraryRequest(input.input);
       case "ledger": {
         const q=input.input;
@@ -219,7 +238,7 @@ export function paperSample(changed, post, extensions, cover) {
         return {ok:true};
       }
       case "hello":
-        return { library, cursor: revisions.length, extensions: extensions && { ...extensions } };
+        return { library, cursor: revisions.length, noteStationery: true, emptyTrash: true, extensions: extensions && { ...extensions } };
       case "pull":
         return {
           entries: revisions.slice(input.since),

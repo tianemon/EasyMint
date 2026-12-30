@@ -140,6 +140,9 @@ describe("RemoteTerminalService", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "em-mobile-terminal-"));
     const service = new RemoteTerminalService(async () => {
       const eventSequence = appEventBus.currentSequence();
+      appEventBus.publish("agent:stream", { sessionId:"other", type:"user_message", text:"另一会话" });
+      appEventBus.publish("agent:stream", { sessionId:"session-1", type:"user_message", text:"先核对手机端",
+        details:{source:"mintbot",messageId:"steer-1"} });
       appEventBus.publish("agent:stream", { sessionId: "session-1", type: "message", blocks: [{ type: "text", text: "补帧" }] });
       return { messages: [], bufferedEvents: [], eventSequence };
     }, { port: 0, pairedFile: path.join(dir, "paired.json") });
@@ -153,7 +156,10 @@ describe("RemoteTerminalService", () => {
     });
     const payload = response.payload as { ok: boolean; data: { bufferedEvents: Array<{ type: string; eventSequence: number }> } };
     expect(payload.ok).toBe(true);
-    expect(payload.data.bufferedEvents).toMatchObject([{ type: "message" }]);
+    expect(payload.data.bufferedEvents).toMatchObject([
+      {type:"user_message",text:"先核对手机端",details:{source:"mintbot",messageId:"steer-1"}},
+      {type:"message"},
+    ]);
     expect(payload.data.bufferedEvents[0]?.eventSequence).toBeGreaterThan(0);
     connection.socket.close();
   });
@@ -662,4 +668,34 @@ describe("RemoteTerminalService", () => {
     await expect(service.createPairingOffer()).rejects.toThrow();
     expect(service.isRunning()).toBe(false);
   });
+});
+
+it("refreshes cards only for subscribed sessions and replays only the submit receipt", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "em-card-terminal-"));
+  let submits = 0, reads = 0;
+  const service = new RemoteTerminalService(async (_device, envelope) => {
+    if (envelope.payload.command === "session.snapshot") return { messages: [] };
+    if ((envelope.payload.data as {action:string}).action === "submit") return { submitted: ++submits };
+    return { version: ++reads };
+  }, { port: 0, pairedFile: path.join(dir, "paired.json") });
+  service.on("error", () => {});
+  cleanup.push(() => { service.close(); fs.rmSync(dir, {recursive:true,force:true}); });
+  const connection = await connectPhone(service, await service.createPairingOffer());
+  const base = { version: 1, sentAt: Date.now(), kind: "command", projectId:"p", sessionId:"s" };
+  try {
+    await sendCommand(connection, 1, {...base,requestId:"snapshot",payload:{command:"session.snapshot",data:{}}});
+    const change = (sessionId:string) => service.forwardAppEvent({
+      channel:"session:card-changed", sequence:3, emittedAt:Date.now(), data:{sessionId,uiId:"card"},
+    });
+    change("other");
+    await receiveNothing(connection, 40);
+    const event=receiveEvent(connection);
+    change("s");
+    expect(await event).toMatchObject({payload:{channel:"session:card-changed",data:{sessionId:"s",uiId:"card"}}});
+    for (const [index,action] of ["card","card","submit","submit"].entries()) {
+      const result=await sendCommand(connection,2+index,{...base,requestId:action,payload:{command:"session.card",data:{action}}});
+      expect(result.payload).toMatchObject({ok:true});
+    }
+    expect([reads,submits]).toEqual([2,1]);
+  }finally{connection.socket.close();}
 });

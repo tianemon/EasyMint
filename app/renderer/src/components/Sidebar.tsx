@@ -5,7 +5,7 @@ import { useMiBoHostUpdate } from "./settings/MiBoHostUpdate";
 import { useTranslation } from "react-i18next";
 import { appText } from "../lib/i18n";
 import { FILE_READ_HINTS } from "@shared/file-read";
-import { useState, useCallback, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useCallback, useEffect, useRef } from "react";
 import { SessionHistory } from "./SessionHistory";
 import type { OpenSession } from "./SessionSearchDialog";
 import { useMiBoWorkspace } from "./MiBoWorkspace";
@@ -48,6 +48,8 @@ interface SidebarProps {
   onShowUpdate?: () => void;
 }
 
+const DesignLibrary = lazy(() => import("./toolbox/DesignLibrary"));
+
 export function Sidebar({
   projectPath, projectId, projectName, projectExists,
   activeSessionId, mintBotSessionId, sessionRefreshKey,
@@ -66,6 +68,7 @@ export function Sidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const workspace = useWorkspaceDirectories(projectExists ? projectId : "", projectPath);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const [toolboxOpen, setToolboxOpen] = useState(false);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [devicePanelOpen, setDevicePanelOpen] = useState(false);
@@ -78,7 +81,7 @@ export function Sidebar({
   const newProjectRef = useRef<HTMLButtonElement>(null);
   const filesButtonRef = useRef<HTMLButtonElement>(null);
   const creationGuide = useProjectCreationGuide(projectId);
-  const mobileGuide = useMobileConnectionGuide(creationGuide.active || toolboxOpen || schedulesOpen || devicePanelOpen || mobilePanelOpen || menuOpen || searchOpen);
+  const mobileGuide = useMobileConnectionGuide(creationGuide.active || libraryOpen || toolboxOpen || schedulesOpen || devicePanelOpen || mobilePanelOpen || menuOpen || searchOpen);
 
   // 检测是否有可用更新(挂载查询 + 广播实时订阅)
   // 消费式红点:有新版本显示红点(按版本记已读);下载完成升级为「重启升级」气泡
@@ -363,7 +366,9 @@ export function Sidebar({
           两个抽屉都是 fixed 全覆盖浮层,同时打开会叠在一起——开一个先关另一个,
           不依赖遮罩挡住工具箱这个隐式前提(将来加托盘/快捷键入口就不成立了) */}
       {mobileGuide.visible && <MobileConnectionGuide onClose={mobileGuide.dismiss} onOpen={() => { mobileGuide.dismiss(); setDevicePanelOpen(false); setMobilePanelOpen(true); }} />}
+      {libraryOpen && <Suspense fallback={null}><DesignLibrary onClose={() => setLibraryOpen(false)} /></Suspense>}
       <ToolboxPanel
+        onOpenLibrary={() => { mobileGuide.dismiss(); setLibraryOpen(true); }}
         open={toolboxOpen}
         onClose={() => setToolboxOpen(false)}
         onOpenSchedules={() => { setMobilePanelOpen(false); setDevicePanelOpen(false); setSchedulesOpen(true); }}

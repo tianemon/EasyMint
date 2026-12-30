@@ -3,7 +3,7 @@ import {readMiBoComposerGlow,type MiBoComposerGlow} from "../../shared/mibo-comp
 import { parseMemorySettings, type MemorySettings } from "../../shared/memory";
 import type {ProjectRuleOwnership} from "./project-rule-files";
 import { parseNativeAiSettings, type NativeAiSettings } from "../../shared/native-ai";
-import { hasWebFetchKey, WEB_ACCESS_PROVIDERS, type WebAccessChange, type WebAccessSettings } from "../../shared/web-access";
+import { WEB_ACCESS_PROVIDERS, type WebAccessChange, type WebAccessSettings } from "../../shared/web-access";
 import fs from "fs";
 import { normalizeUiLanguage, type UiLanguage } from "../../shared/i18n/locale";
 import path from "path";
@@ -322,8 +322,9 @@ export class Store {
       applyWebAccessChange(data, previous, change);
       atomicWrite(this.emSettingsPath, JSON.stringify(data, null, 2));
       const settings = readWebAccessSettings(data);
-      const availabilityChanged = Boolean(previous.keys[previous.provider]) !== Boolean(settings.keys[settings.provider])
-        || hasWebFetchKey(previous) !== hasWebFetchKey(settings);
+      // Keys and providers are read at execution. Only an explicit fetch toggle
+      // changes the declarations, so saving a key need not rebuild the session.
+      const availabilityChanged = (previous.fetchProvider === "off") !== (settings.fetchProvider === "off");
       return { settings, availabilityChanged };
     } finally { release(); }
   }

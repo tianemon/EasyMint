@@ -7,7 +7,9 @@ import { DEFAULT_MINTBOT_NAME, DEFAULT_MINTBOT_STYLE, DEFAULT_MINTBOT_THINKING }
 import { miboConnectionData } from "../../shared/mibo-runtime";
 import { atomicWrite } from "./native-config-storage";
 
-export const miboLanTarget = z.object({ host: z.ipv4(), port: z.number().int().min(1).max(65535).default(47779) }).strict();
+// The mobile web page already uses 47779. Existing pairings retain their saved port.
+export const defaultMiBoLanPort = 47780;
+export const miboLanTarget = z.object({ host: z.ipv4(), port: z.number().int().min(1).max(65535).default(defaultMiBoLanPort) }).strict();
 export type MiBoLanTarget = z.infer<typeof miboLanTarget>;
 
 export const miBoLocalTarget=z.object({ mode: z.literal("local"), lan: miboLanTarget.optional() });

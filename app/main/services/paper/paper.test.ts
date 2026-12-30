@@ -11,6 +11,7 @@ import {
   reconcile,
   tasks,
   type Note,
+  type Book,
   type Sheet,
   type Edit,
   type AssetRef,
@@ -172,6 +173,32 @@ it("retains a failed draft outside the durable copy and retries against the orig
   expect(store.read(page)!.doc).toEqual(checkTask(change, other, true));
 });
 
+it("creates a journal and first canvas in one offline save and syncs them together after retry", async () => {
+  const disk = cache(), client = paired(disk), id = uuid();
+  await client.sync();
+  client.connect(undefined, generation);
+  const cmd = {
+    type: "new-journal" as const,
+    book: { kind: "book" as const, title: "旅行", color: "#527e65" },
+    pageId: page,
+    sheet: {
+      kind: "sheet" as const, title: "", book: id, order: 1, date: "2026-12-24", color: "#fff9ed",
+      width: 1200, height: 1200, paper: "dots" as const, annotations: [], layers: [], applied: [],
+    },
+  };
+  const save = vi.spyOn(disk, "save").mockRejectedValueOnce(new Error("disk full"));
+  await expect(client.command(cmd)).rejects.toThrow("disk full");
+  expect(client.view().items).toHaveLength(0);
+  await client.command(cmd);
+  expect(save.mock.calls.at(-1)?.[1]).toEqual([id, page]);
+  expect(client.view().items).toHaveLength(2);
+  await expect(client.command({ ...cmd, pageId: uuid() })).rejects.toThrow("已经存在");
+  const resumed = paired(disk);
+  await resumed.sync();
+  expect(store.read(id)?.doc).toEqual(cmd.book);
+  expect(store.read(page)?.doc).toEqual(cmd.sheet);
+});
+
 it("does not lose a journal edit when writes finish late or another page is changed", async () => {
   const book = uuid();
   const sheet: Sheet = {
@@ -238,6 +265,65 @@ it("freezes a paged snapshot, rejects a reused operation and replays a deletion 
   expect(store.pull(first.until).entries).toMatchObject([{ id: last.id, doc: { trashed: true } }]);
   expect(() => store.save({ ...initial, doc: note("变更") })).toThrow("内容已改变");
   expect(new PaperStore(folder).hello()).toEqual(store.hello());
+});
+
+it("permanently clears only the confirmed trash and sends a content-free revision to paired clients",async()=>{
+  const guest=paired();
+  const photo:AssetRef={id:uuid(),name:"paper.png",size:1,mime:"image/png"};
+  store.putAsset(photo,0,"eA==");
+  const doc={...note(),stationery:photo};
+  store.save({id:page,op:uuid(),base:0,doc});
+  store.save({id:page,op:uuid(),base:1,doc:{...doc,trashed:true}});
+  await guest.sync();
+  const request={action:"empty-trash",library:store.hello().library,section:"notes",entries:[{id:page,rev:2}]};
+  await expect(service.handle({...request,entries:[{id:page,rev:1}]},scope)).rejects.toThrow("变化");
+  await expect(service.handle(request,{...scope,guard:()=>{throw Error("revoked")}})).rejects.toThrow("revoked");
+  expect(store.read(page)?.doc).toMatchObject({trashed:true,stationery:photo});
+  await expect(service.handle(request,scope)).resolves.toBe(1);
+  expect(store.read(page)?.doc).toMatchObject({title:"",purged:true});
+  expect(store.previous(page,3)).toBeNull();
+  expect(()=>store.getAsset(photo.id,0)).toThrow();
+  await guest.sync();
+  expect(guest.view().items).toHaveLength(0);
+  expect(store.save({id:page,base:2,op:uuid(),doc})).toMatchObject({ok:false,current:{doc:{purged:true}}});
+});
+
+it("clears a trashed book and every page, but keeps assets shared with another note",async()=>{
+  const book=uuid(), otherId=uuid(), photo={id:uuid(),size:1,mime:"image/png",name:"a.png"};
+  store.putAsset(photo,0,"eA==");
+  store.save({id:otherId,base:0,op:uuid(),doc:{...note(),stationery:photo}});
+  store.save({id:book,base:0,op:uuid(),doc:{kind:"book",color:"#fafafa",title:"A",trashed:true}});
+  const sheet:Sheet={kind:"sheet",title:"A",book,date:"2026-12-28",order:1,width:900,height:1200,
+    paper:"plain",color:"#ffffff",layers:[{kind:"photo",asset:photo,id:uuid(),x:10,y:10,w:100,h:100}],annotations:[],applied:[]};
+  store.save({id:page,base:0,op:uuid(),doc:sheet});
+  expect(()=>store.emptyTrash("journal",[{id:book,rev:1}])).toThrow("变化");
+  const phone = paired();
+  await phone.sync();
+  expect(phone.view().emptyTrash).toBe(true);
+  await expect(phone.command({type:"remote",query:{
+    action:"empty-trash",section:"journal",entries:[{id:book,rev:1},{id:page,rev:1}],
+  }})).resolves.toBe(2);
+  await phone.sync();
+  expect(phone.view().items.map(row => row.id)).toEqual([otherId]);
+  expect(store.getAsset(photo.id,0).data).toBe("eA==");
+  expect(store.read(otherId)?.doc.kind).toBe("note");
+  expect(()=>store.save({id:uuid(),op:uuid(),base:0,doc:sheet})).toThrow("手账");
+});
+
+it("stores backgrounds on individual notes and requires an uploaded image", async () => {
+  const client = paired();
+  await client.sync();
+  expect(client.view().noteStationery).toBe(true);
+  const photo: AssetRef = { id: uuid(), name: "paper.png", size: 1, mime: "image/png" };
+  const edit: Edit = {id: page, op: uuid(), base: 0, doc: {...note(), stationery: photo}};
+  expect(() => store.save(edit)).toThrow("完整");
+  store.putAsset(photo, 0, "eA==");
+  expect(store.save(edit).ok).toBe(true);
+  expect(store.read(page)?.doc).toEqual(edit.doc);
+  expect(() => store.save({...edit, id: uuid(), op: uuid(), doc:{...note(),stationery:{...photo,mime:"text/html"}}})).toThrow();
+  const next = {...note(), stationery: "grid" as const};
+  expect(store.save({id:page, op:uuid(),base:1,doc:next}).ok).toBe(true);
+  expect(store.read(page)?.doc).toEqual(next);
 });
 
 it("allows only complete assets and never replaces an acknowledged chunk", async () => {
@@ -514,3 +600,224 @@ it("shares the library across paired devices without notes, ledger or journal an
  await expect(service.handle({action:"library",library:uuid(),input:{method:"list"}},scope)).rejects.toThrow(/切换/)
  expect(await query(b,{method:"list"})).toMatchObject({total:1})
 })
+
+it("re-homes offline pages after the whole journal is purged and re-uploads cached photos", async () => {
+  const book = uuid(), extra = uuid(), local = cache(), phone = paired(local);
+  const cover: Book = { kind: "book", title:"旅行",color:"#596f8f" };
+  const photo: AssetRef = {id:uuid(),mime:"image/png",name:"a.png",size:1};
+  const sheet: Sheet = {kind:"sheet",book,title:"A",date:"2026-12-28",order:1,width:900,height:1200,
+    paper:"plain",color:"#ffffff",layers:[{kind:"photo",asset:photo,id:uuid(),x:10,y:10,w:100,h:100}],annotations:[],applied:[]};
+  store.putAsset(photo,0,"eA==");
+  store.save({id:book,base:0,op:uuid(),doc:cover});
+  store.save({id:page,base:0,op:uuid(),doc:sheet});
+  await phone.sync();
+  await phone.command({type:"asset-read",asset:photo,offset:0});
+  phone.connect(undefined,generation);
+  await phone.command({type:"edit",id:page,from:sheet,doc:{...sheet,title:"离线编辑"}});
+  await phone.command({type:"edit",id:extra,doc:{...sheet,title:"离线新增",order:2}});
+  store.save({id:book,base:1,op:uuid(),doc:{...cover,trashed:true}});
+  store.emptyTrash("journal",[{id:book,rev:2},{id:page,rev:1}]);
+  expect(()=>store.getAsset(photo.id,0)).toThrow();
+  phone.connect(q=>service.handle(q,scope),generation);
+  await phone.sync();
+  const expected=phone.view().items.find(r=>r.id===page)!.conflict!;
+  expect(expected.purged).toBe(true);
+  await phone.command({type:"resolve",id:page,choice:"both",expected});
+  await phone.sync();
+  expect(phone.view().error).toBeUndefined();
+  const restored=phone.view().items.filter(r=>r.doc.kind==="book");
+  expect(restored).toHaveLength(1);
+  const pages=phone.view().items.filter(r=>r.doc.kind==="sheet");
+  expect(pages).toHaveLength(2);
+  for(const row of pages) {
+    expect(row.pending).toBe(false);
+    expect(store.read(row.id)?.doc).toMatchObject({book:restored[0]!.id});
+  }
+  expect(store.read(book)?.doc.purged).toBe(true);
+  expect(store.read(page)?.doc.purged).toBe(true);
+  expect(store.getAsset(photo.id,0).data).toBe("eA==");
+});
+
+it("keeps brand-new notes local until back, then publishes only meaningful edits", async () => {
+  const disk = cache(), client = paired(disk);
+  await client.sync();
+  const blank: Note = { kind: "note", title: "", body: {type:"doc",content:[{type:"paragraph"}]} };
+  const spaces = { ...blank, title:"  ", body:{ type:"doc", content:[{type:"paragraph",content:[{type:"text",text:"　 "}]}] } };
+  const compose = (from:Note,doc:Note) => client.command({type:"draft",id:page,from,doc,composing:true});
+  await compose(blank, spaces);
+  expect(client.view().items).toHaveLength(0);
+  const typed = { ...spaces, title:"先写几句" };
+  await compose(spaces,typed);
+  expect((await disk.load())?.copies[page]?.doc).toEqual(typed);
+  await client.sync();
+  expect(store.pull(0).entries).toHaveLength(0);
+  await compose(typed,blank);
+  await client.command({type:"finish-note",id:page});
+  await client.sync();
+  expect((await disk.load())?.copies[page]).toBeUndefined();
+  expect(store.pull(0).entries).toHaveLength(0);
+  const first = compose(blank,typed);
+  const next = note("周末","花市");
+  const last = compose(typed,next);
+  await client.command({type:"finish-note",id:page});
+  await Promise.all([first,last]);
+  await client.sync();
+  expect(store.pull(0).entries.map(row=>row.doc)).toEqual([next]);
+  await client.command({type:"draft",id:page,from:next,doc:blank});
+  await client.sync();
+  expect(client.view().items[0]?.doc).toEqual(blank);
+});
+
+it("keeps an attachment-only first note and can retry a failed first write", async () => {
+  const disk=cache(), client=paired(disk);
+  await client.sync();
+  client.connect(undefined,generation);
+  const blank:Note={kind:"note",title:"",body:{type:"doc",content:[{type:"paragraph"}]}};
+  const photo:Note={...blank,body:{type:"doc",content:[{type:"image",attrs:{assetId:uuid(),name:"花市.png",size:220,mime:"image/png"}}]}};
+  vi.spyOn(disk,"save").mockRejectedValueOnce(new Error("disk full"));
+  await expect(client.command({type:"draft",id:page,from:blank,doc:photo,composing:true})).rejects.toThrow("disk full");
+  await client.command({type:"finish-note",id:page});
+  expect(client.view().items[0]?.draft).toMatchObject({doc:photo,error:"Error: disk full"});
+  await client.command({type:"retry-draft",id:page});
+  expect((await disk.load())?.copies[page].doc).toEqual(photo);
+});
+
+const emptyNote = ():Note => ({kind:"note",title:"",body:{type:"doc",content:[{type:"paragraph"}]}});
+function composeNote(client:PaperClient,from:Note,doc:Note,id=page){
+  return client.command({type:"draft",id,from,doc,composing:true});
+}
+
+it.each(["sync","checkpoint-note"] as const)("drops an offline newly cleared note after %s without creating trash",async type=>{
+  const disk=cache(),phone=paired(disk);
+  await phone.sync();
+  phone.connect(undefined,generation);
+  const blank=emptyNote(), typed=note("周末清单");
+  await composeNote(phone,blank,typed);
+  await phone.command(type==="sync"?{type}:{type,id:page});
+  expect((await disk.load())?.copies[page]?.doc).toEqual(typed);
+  const clearing=composeNote(phone,typed,blank);
+  await phone.command({type:"finish-note",id:page});
+  await clearing;
+  expect(phone.view().items).toEqual([]);
+  expect((await disk.load())?.copies[page]).toBeUndefined();
+  phone.connect(q=>service.handle(q,scope),generation);
+  await phone.sync();
+  expect(store.read(page)).toBeUndefined();
+});
+
+it.each(["sync","checkpoint-note"] as const)("preserves the recoverable contents of a published new note after %s",async type=>{
+  const disk=cache(),phone=paired(disk);
+  await phone.sync();
+  const blank=emptyNote(),first=note("第一版"),last=note("第二版");
+  await composeNote(phone,blank,first);
+  await phone.command(type==="sync"?{type}:{type,id:page});
+  await phone.sync();
+  expect(store.read(page)?.doc).toEqual(first);
+  await composeNote(phone,first,blank);
+  await phone.command({type:"checkpoint-note",id:page});
+  await phone.sync();
+  expect(store.read(page)?.doc).toEqual(first);
+  expect(phone.view().items[0]?.draft?.doc).toEqual(blank);
+  await composeNote(phone,blank,last);
+  await phone.sync();
+  expect(store.read(page)?.doc).toEqual(last);
+  await composeNote(phone,last,blank);
+  await phone.command({type:"finish-note",id:page});
+  await phone.sync();
+  expect(store.read(page)?.doc).toEqual({...last,trashed:true});
+  const second=paired();
+  await second.sync();
+  expect(second.view().items.filter(i=>!i.doc.trashed)).toHaveLength(0);
+  await second.command({type:"edit",id:page,from:{...last,trashed:true},doc:{...last,trashed:false}});
+  await second.sync();
+  expect(store.read(page)?.doc).toEqual({...last,trashed:false});
+});
+
+it("never discards a reopened note, nor an existing note even if a caller marks it fresh", async()=>{
+  const disk=cache(),first=paired(disk),typed=note("保存的笔记"),blank=emptyNote();
+  await first.sync();
+  await composeNote(first,blank,typed);
+  await first.command({type:"checkpoint-note",id:page});
+  await first.sync();
+  first.connect(undefined,generation);
+  const reopened=paired(disk);
+  await reopened.sync();
+  await composeNote(reopened,typed,blank);
+  await reopened.command({type:"finish-note",id:page});
+  await reopened.sync();
+  expect(store.read(page)?.doc).toEqual(blank);
+  expect(reopened.view().items).toHaveLength(1);
+});
+
+it("does not trash a newer edit that arrived during a temporary clear",async()=>{
+  const phone=paired(),blank=emptyNote(),typed=note(),remote=note("来自另一个设备");
+  await phone.sync();
+  await composeNote(phone,blank,typed);
+  await phone.command({type:"sync"});
+  await composeNote(phone,typed,blank);
+  store.save({id:page,op:uuid(),base:1,doc:remote});
+  await phone.sync();
+  await phone.command({type:"finish-note",id:page});
+  await phone.sync();
+  expect(phone.view().items.map(r=>r.doc)).toEqual([remote]);
+  expect(store.read(page)?.doc).toEqual(remote);
+});
+
+it("retains the original receipt when a clear races with first publication",async()=>{
+  const phone=paired(),blank=emptyNote(),typed=note();
+  await phone.sync();
+  await composeNote(phone,blank,typed);
+  let notify!:()=>void, resume!:()=>void;
+  const sending=new Promise<void>(resolve=>{notify=resolve});
+  const wait=new Promise<void>(resolve=>{resume=resolve});
+  phone.connect(async q=>{
+    const result=await service.handle(q,scope);
+    if(q.action==="save"&&q.edit.base===0){notify();await wait}
+    return result;
+  },generation);
+  const saving=phone.command({type:"sync"});
+  await sending;
+  await composeNote(phone,typed,blank);
+  await phone.command({type:"finish-note",id:page});
+  resume();
+  await saving;
+  await phone.sync();
+  expect(store.read(page)).toMatchObject({rev:2,doc:{...typed,trashed:true}});
+  expect(phone.view().items[0]?.conflict).toBeUndefined();
+});
+
+it("leaves the last saved text recoverable if closing an emptied published note fails",async()=>{
+  const disk=cache(), phone=paired(disk);
+  const blank=emptyNote(), typed=note("出门前的清单");
+  await phone.sync();
+  await composeNote(phone,blank,typed);
+  await phone.command({type:"sync"});
+  await composeNote(phone,typed,blank);
+  vi.spyOn(disk,"save").mockRejectedValueOnce(new Error("disk full"));
+  await expect(phone.command({type:"finish-note",id:page})).rejects.toThrow("disk full");
+  expect((await disk.load())?.copies[page]?.doc).toEqual(typed);
+  expect(phone.view().items[0]?.draft?.error).toContain("disk full");
+  await phone.command({type:"retry-draft",id:page});
+  await phone.sync();
+  expect(store.read(page)?.doc).toEqual({...typed,trashed:true});
+});
+
+it("does not publish a cleared interim version, and preserves a nonempty replacement after reconnecting",async()=>{
+  const disk=cache(), phone=paired(disk), blank=emptyNote();
+  const first=note("首次发布"), interim=note("已清空的内容"), last=note("最后保留");
+  await phone.sync();
+  await composeNote(phone,blank,first);
+  await phone.command({type:"sync"});
+  await composeNote(phone,first,interim);
+  await composeNote(phone,interim,blank);
+  await phone.sync();
+  expect(store.read(page)?.doc).toEqual(first);
+  phone.connect(undefined,generation);
+  await composeNote(phone,blank,last);
+  await phone.command({type:"finish-note",id:page});
+  const reopened=paired(disk);
+  await reopened.sync();
+  expect(store.read(page)?.doc).toEqual(last);
+  expect(store.read(page)?.rev).toBe(2);
+  expect(store.previous(page,2)?.doc).toEqual(first);
+});

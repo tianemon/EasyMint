@@ -32,7 +32,7 @@ import { miBoDeviceGrants } from "./mibo-device-grants";
 import { countMiBoUsage, type MiBoUsageSink } from "./mibo-token-usage";
 import { transferredMiBo } from "./mibo-transfer";
 import { miBoProviderSettings } from "./mibo-provider-settings";
-import { miBoWebSettings } from "./mibo-web-settings";
+import { localWebEnabled, miBoWebSettings } from "./mibo-web-settings";
 import { MiBoChannelManager } from "./mibo-channels/manager";
 import { enterpriseTransports } from "./mibo-channels/enterprise-transports";
 import { personalTransports, startWeixinLogin } from "./mibo-channels/personal-transports";
@@ -164,7 +164,8 @@ export async function startMiBoHost(root: string, options: HostOptions) {
       if (config.model !== undefined) await invoke("save-profile", [{ preferences: { model: config.model } }]);
       if (config.capabilities) {
         const next = { ...configured, ...config.capabilities };
-        atomicWrite(settings, JSON.stringify(next));
+        const persisted = options.bootstrap === "true" && !next.web ? { ...next, webExplicit: true } : next;
+        atomicWrite(settings, JSON.stringify(persisted));
         configured = next;
         if (enabled("schedule")) schedules?.wake();
         else schedules?.sleep();
@@ -199,10 +200,11 @@ export async function startMiBoHost(root: string, options: HostOptions) {
 
   try {
     const hasSettings = existsSync(settings);
-    if (hasSettings) {
-      const persisted=z.record(z.string(),z.unknown()).parse(JSON.parse(readFileSync(settings,"utf8")));
-      for(const id of capabilityId.options)if(typeof persisted[id]==="boolean")configured[id]=persisted[id];
-    }
+    const persisted = hasSettings
+      ? z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settings, "utf8")))
+      : {};
+    for (const id of capabilityId.options) if (typeof persisted[id] === "boolean") configured[id] = persisted[id];
+    if (options.bootstrap === "true") configured.web = localWebEnabled(persisted);
     const store = new MiBoStore(root, options.bootstrap === "true" ? botRoot : undefined);
     const projects = new ProjectService(store);
     const localHistory = localMintBotProjectReader(projects, root);
@@ -509,7 +511,10 @@ export async function startMiBoHost(root: string, options: HostOptions) {
 
     const port = await gateway.listen(options.host, options.port);
     const hostName = options.host.includes(":") ? "[" + options.host + "]" : options.host;
-    if (options.bootstrap === "true") desktopOwner = gateway.localOwner();
+    if (options.bootstrap === "true") {
+      desktopOwner = gateway.localOwner();
+      if (process.platform === "darwin") gateway.enableRemoteProfiles(desktopOwner.deviceId);
+    }
     const address = { url: (tls ? "https://" : "http://") + hostName + ":" + port, instanceId: gateway.instanceId,
       ...desktopOwner };
     connections.start();

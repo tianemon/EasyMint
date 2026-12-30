@@ -1,39 +1,39 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRowMenu } from "../../../renderer/src/components/paper/RowMenu";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { usePageMotion } from "../../../renderer/src/components/paper/motion";
 import type { Editor } from "@tiptap/core";
 import {
-  ArrowLeft,
+  ChevronLeft,
   CheckSquare,
   Share2,
   Download,
   Ellipsis,
   Folder,
-  FolderPlus,
+  FolderInput,
   History,
-  ListFilter,
+  ImagePlus,
   NotebookPen,
   Pin,
   PinOff,
   RotateCcw,
   Search,
   Send,
-  SquarePen,
   Trash2,
   X,
 } from "lucide-react";
-import { assets, plain, tasks, type AssetRef, type Note, type Revision } from "@shared/paper/model";
+import { assets, hasNoteContent, plain, tasks, type AssetRef, type Note, type Revision } from "@shared/paper/model";
 import type { PaperItem } from "@shared/paper/client";
 import {
   Btn,
   Dialog,
   DownloadFile,
-  EditField,
   Picker,
   Sync,
   fetchFile,
   isPhoto,
   newNoteBody,
   safeName,
+  storeFile,
   uid,
   useBack,
   useDraft,
@@ -42,7 +42,9 @@ import {
 } from "../../../renderer/src/components/paper/common";
 import { fileNode, RichEditor, selectedText } from "./RichEditor";
 import { NoteActions } from "./NoteActions";
-import { LifeHeader, LifeDock, BackAction } from "../../../renderer/src/components/paper/Life";
+import { EmptyTrash } from "../../../renderer/src/components/paper/Trash";
+import { NoteFolders, folderIndex, type FolderMode } from "./NoteFolders";
+import { LifeHeader, MoreMenu, LifeDock } from "../../../renderer/src/components/paper/Life";
 import "./notes.css";
 
 async function exportNote(
@@ -51,7 +53,7 @@ async function exportNote(
   { saveFile, port }: Pick<ReturnType<typeof usePaper>, "saveFile" | "port">,
 ) {
   const { markdown } = await import("./markdown");
-  const refs = assets(note);
+  const refs = assets({ ...note, stationery: undefined });
   const names = new Map(refs.map((file, i) => [file.id, "files/" + (i + 1) + "-" + safeName(file.name)]));
   const name = safeName(title);
   const text = (note.title ? "# " + note.title + "\n\n" : "") + markdown(note.body, names);
@@ -144,24 +146,88 @@ function Original({ asset, close }: { asset: AssetRef; close: () => void }) {
   );
 }
 
-function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () => void; focus: boolean; jump?: Jump }) {
-  const { port, words: w, showError, view, saveFile } = usePaper();
-  const { value: note, current, update } = useDraft<Note>(entry);
+// Keep the image local to this editor instance. Only the asset reference is synced.
+function useStationeryImage(value: Note["stationery"]) {
+  const { port, view } = usePaper();
+  const [photo, setPhoto] = useState<{ id: string; url: string }>();
+  const { id, name, mime, size } = typeof value === "object" ? value : {};
+  useEffect(() => {
+    if (!id || !name || !mime || !size) return;
+    let active = true;
+    let url: string | undefined;
+    void fetchFile(port, { id, name, mime, size }).then(blob => {
+      if (active) {
+        url = URL.createObjectURL(blob);
+        setPhoto({ id, url });
+      }
+    }).catch(() => { if (active) setPhoto(undefined); });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [port, id, name, mime, size, view.connected]);
+  return photo && photo.id === id ? photo.url : undefined;
+}
+
+function NoteEditor({ entry, exit, fresh, jump, folders }: { entry: PaperItem; folders: ReturnType<typeof folderIndex>["groups"]; exit: () => void; fresh: boolean; jump?: Jump }) {
+  const { port, words: w, showError, view, saveFile, goBack } = usePaper();
+  const { value: note, current, update } = useDraft<Note>(entry, fresh);
+  const blank = fresh && !hasNoteContent(note);
+  useLayoutEffect(() => {
+    if (!fresh) return;
+    const finish = () => { void port.command({type:"finish-note",id:entry.id}).catch(showError); };
+    const background = () => {
+      if (document.hidden) void port.command({type:"checkpoint-note",id:entry.id}).catch(showError);
+    };
+    document.addEventListener("visibilitychange",background);
+    return () => { document.removeEventListener("visibilitychange",background); finish(); };
+  }, [fresh, entry.id, port, showError]);
   const [menu, setMenu] = useState<"options" | "action" | "history" | "trash">();
   const [previous, setPrevious] = useState<Revision | null>();
   const [asset, setAsset] = useState<AssetRef>();
   const [share, setShare] = useState("");
   const editor = useRef<Editor | undefined>(undefined);
   const title = note.title || plain(note.body).split("\n")[0] || w.untitled;
-  const folders = view.items.filter((i) => i.doc.kind === "folder" && !i.doc.trashed);
+  const [paper, setPaper] = useState<Note["stationery"]>();
+  const [uploading, uploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const pendingPhoto = useRef(0);
+  const visiblePaper = menu === "options" ? paper : note.stationery;
+  const image = useStationeryImage(visiblePaper);
+  const paperType = typeof visiblePaper === "object" ? "photo" : visiblePaper ?? "plain";
+  async function selectPhoto(file: File) {
+    const ticket = ++pendingPhoto.current;
+    uploadingPhoto(true);
+    setPhotoError(false);
+    const url = URL.createObjectURL(file);
+    try {
+      if (!/^image\/(png|jpeg|gif|webp|avif)$/i.test(file.type)) throw Error(w.life.invalidPhoto);
+      const probe = new Image();
+      probe.src = url;
+      await probe.decode();
+      if (ticket !== pendingPhoto.current) return;
+      const asset = await storeFile(port, file);
+      if (ticket === pendingPhoto.current) setPaper(asset);
+    } catch {
+      if (ticket === pendingPhoto.current) setPhotoError(true);
+    } finally {
+      URL.revokeObjectURL(url);
+      if (ticket === pendingPhoto.current) uploadingPhoto(false);
+    }
+  }
   const [tag, setTag] = useState("");
   const [folder, setFolder] = useState("");
   function options() {
+    ++pendingPhoto.current;
+    uploadingPhoto(false);
+    setPhotoError(false);
+    setPaper(note.stationery);
     setTag(note.tags?.join(", ") ?? "");
-    setFolder(note.folder ?? "");
+    setFolder(folders.find(item=>item.id===note.folder)?.id ?? "");
     setMenu("options");
   }
-  const close = () => setMenu(undefined);
+  const close = () => { ++pendingPhoto.current; setMenu(undefined); };
   async function history() {
     setPrevious(undefined);
     setMenu("history");
@@ -179,10 +245,11 @@ function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () =
   }
   const download = () => exportNote(note, title, { saveFile, port });
   return (
-    <section className="pp-editor">
+    <section className="pp-editor" data-stationery={paperType}
+      style={image ? { "--note-photo": 'url("' + image + '")' } as React.CSSProperties : undefined}>
       <div className="pp-row pp-nav">
-        <BackAction />
-        <Sync item={entry} />
+        <Btn icon={ChevronLeft} label={w.back} quiet onClick={goBack} />
+        {!blank && <Sync item={entry} />}
         <div className="pp-grow" />
         <Btn
           icon={note.pinned ? PinOff : Pin}
@@ -193,6 +260,7 @@ function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () =
         />
         <Btn
           label={w.act}
+          disabled={blank}
           icon={Send}
           retainFocus
           onClick={() => {
@@ -216,7 +284,7 @@ function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () =
         body={note.body}
         write={(body) => update({ ...current.current, body })}
         open={setAsset}
-        autoFocus={focus}
+        autoFocus={fresh}
         jump={jump?.id === entry.id ? jump.item : undefined}
       />
       {asset && <Original asset={asset} close={() => setAsset(undefined)} />}
@@ -236,6 +304,29 @@ function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () =
               {w.tags}
               <input value={tag} placeholder={w.tagTip} onChange={(e) => setTag(e.target.value)} />
             </label>
+            {view.noteStationery && <div className="note-paper-options" role="group" aria-label={w.life.stationery}>
+              <strong>{w.life.stationery}</strong>
+              <div className="note-paper-choices">
+                {(["plain", "ruled", "grid", "dots"] as const).map(key => (
+                  <button key={key} type="button" aria-pressed={paperType === key} disabled={uploading}
+                    onClick={() => { setPaper(key === "plain" ? undefined : key); setPhotoError(false); }}>
+                    <span data-pattern={key} />{key === "ruled" ? w.life.ruled : w[key]}
+                  </button>
+                ))}
+              </div>
+              <input hidden type="file" ref={fileInput} accept="image/png,image/jpeg,image/webp,image/avif,image/gif"
+                onChange={event => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) void selectPhoto(file);
+                }} />
+              <Btn icon={ImagePlus} label={w.life.customImage} active={paperType === "photo"} disabled={uploading}
+                onClick={() => fileInput.current?.click()}>
+                {image && <img src={image} alt="" />}
+                {uploading ? w.loadingAsset : w.life.customImage}
+              </Btn>
+              <small>{photoError ? w.life.invalidPhoto : w.life.paperHint}</small>
+            </div>}
             <div className="pp-row pp-wrap">
               <Btn
                 icon={History}
@@ -245,17 +336,19 @@ function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () =
               >
                 {w.previous}
               </Btn>
-              <Btn icon={Download} label={w.markdown} onClick={() => void download().catch(showError)}>
+              <Btn icon={Download} label={w.markdown} disabled={blank} onClick={() => void download().catch(showError)}>
                 {w.markdown}
               </Btn>
-              <Btn icon={Trash2} label={w.delete} onClick={() => setMenu("trash")} />
+              <Btn icon={Trash2} label={w.delete} disabled={blank} onClick={() => setMenu("trash")} />
             </div>
             <Btn
               label={w.done}
               primary
+              disabled={uploading}
               onClick={() => {
                 update({
                   ...current.current,
+                  ...(view.noteStationery ? { stationery: paper } : {}),
                   folder: folder || undefined,
                   tags: [
                     ...new Set(
@@ -317,26 +410,35 @@ function NoteEditor({ entry, exit, focus, jump }: { entry: PaperItem; exit: () =
 }
 
 export function Notes({ jump }: { jump?: Jump }) {
-  const { port, view, words: w, showError, saveFile } = usePaper();
+  const rowMenu = useRowMenu();
+  const { port, view, words: w, showError, saveFile, mobile } = usePaper();
   const transition = usePageMotion();
   const list = useRef<HTMLDivElement>(null);
   const overview = useRef<{ scroll: number; id: string } | null>(null);
   const [id, setId] = useState(jump?.id);
-  const [newId, setNewId] = useState("");
+  const [fresh, setFresh] = useState<PaperItem>();
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState(false);
-  const [searching, setSearching] = useState(false);
+  const [drawer, setDrawer] = useState<FolderMode>();
+  const moving = useRef<string | undefined>(undefined);
   const [sharing, setSharing] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [folder, setFolder] = useState("all");
+  const [filter, setFilter] = useState("all");
   const [tag, setTag] = useState("");
   const [todo, setTodo] = useState(false);
   const [trash, setTrash] = useState(false);
-  const [editFolder, setEditFolder] = useState<string>();
   const creating = useRef(false);
-  const folders = view.items.filter((item) => item.doc.kind === "folder" && !item.doc.trashed);
-  const validFolder = (value?: string) => (folders.some((i) => i.id === value) ? value : "");
-  const current = view.items.find((i) => i.id === id && i.doc.kind === "note" && !i.doc.trashed);
+  const index = useMemo(()=>folderIndex(view.items),[view.items]);
+  const folder = filter && filter !== "all" && !index.byId.has(filter) ? "all" : filter;
+  const folderName = folder === "all" ? w.notes : index.byId.get(folder)?.doc.title ?? w.none;
+  function openDropZone(event:DragEvent<HTMLElement>) {
+    const id = moving.current;
+    if (!id || drawer || event.clientX > event.currentTarget.getBoundingClientRect().left + 76) return;
+    event.preventDefault();
+    setDrawer({kind:"drag",id});
+  }
+  const saved = view.items.find(i=>i.id===id);
+  const current = saved ? (saved.doc.kind === "note" && !saved.doc.trashed ? saved : undefined)
+    : fresh?.id === id ? fresh : undefined;
   useLayoutEffect(() => {
     if (!list.current || !overview.current) return;
     const { id: opened, scroll } = overview.current;
@@ -352,10 +454,11 @@ export function Notes({ jump }: { jump?: Jump }) {
     () =>
       Array.from(
         new Set(
-          view.items.flatMap((item) => (item.doc.kind === "note" && !item.doc.trashed ? (item.doc.tags ?? []) : [])),
+          view.items.flatMap(({doc}) => doc.kind==="note" && !doc.trashed &&
+            (folder==="all" || index.valid(doc.folder)===folder) ? (doc.tags??[]) : []),
         ),
       ),
-    [view.items],
+    [view.items, folder, index],
   );
   const search = query.trim().toLowerCase();
   const notes = view.items
@@ -368,7 +471,7 @@ export function Notes({ jump }: { jump?: Jump }) {
       const open = checklist.filter((t) => !t.checked).length;
       if (
         (!trash &&
-          ((folder !== "all" && validFolder(n.folder) !== folder) ||
+          ((folder !== "all" && index.valid(n.folder) !== folder) ||
             (tag && !n.tags?.includes(tag)) ||
             (todo && !open))) ||
         (search && ![n.title, content, ...(n.tags ?? [])].join(" ").toLowerCase().includes(search))
@@ -379,28 +482,36 @@ export function Notes({ jump }: { jump?: Jump }) {
     .sort((a, b) => Number(!!b.item.doc.pinned) - Number(!!a.item.doc.pinned) || b.item.modified - a.item.modified);
   const exit = () => {
     setId(undefined);
-    setNewId("");
+    setFresh(undefined);
   };
   useBack(() => {
     if (id) {
+      if (fresh && !saved) { exit(); return true; }
       transition(".pp-editor", exit, `[data-note-id="${CSS.escape(id)}"]`, true);
       return true;
     }
-    if (searching) {
-      setSearching(false);
+    if (query) {
       setQuery("");
-      return true;
-    }
-    if (filter) {
-      setFilter(false);
       return true;
     }
     if (trash) {
       setTrash(false);
       return true;
     }
+    if (folder !== "all" || tag || todo) {
+      filterBy("all");
+      return true;
+    }
     return false;
   });
+  function filterBy(key: string) {
+    if (key !== folder) { overview.current=null; exit(); }
+    setFilter(key);
+    setQuery("");
+    setTag("");
+    setTodo(false);
+    if (list.current) list.current.scrollTop = 0;
+  }
   const create = async () => {
     if (creating.current) return;
     creating.current = true;
@@ -411,12 +522,14 @@ export function Notes({ jump }: { jump?: Jump }) {
       const doc: Note = {
         kind: "note",
         title: "",
-        folder: validFolder(folder) || undefined,
+        folder: index.valid(folder) || undefined,
         tags: tag ? [tag] : [],
         body,
       };
-      await port.command({ type: "edit", id: key, doc });
-      setNewId(key);
+      // Keep a blank editor outside the replica. A pre-filled attachment is
+      // already content, so it must survive even when the user returns at once.
+      if (jump?.asset) await port.command({ type: "edit", id: key, doc });
+      setFresh({ id:key, doc, rev:0, modified:Date.now(), pending:false });
       setId(key);
       setQuery("");
       setTodo(false);
@@ -427,69 +540,33 @@ export function Notes({ jump }: { jump?: Jump }) {
       creating.current = false;
     }
   };
-  const folderItem = folders.find((i) => i.id === editFolder);
   return (
     <div className="pp-notes" data-open={!!current}>
-      <aside className="pp-list">
-        <LifeHeader title={trash ? w.recycle : w.notes}>
-          <Btn
-            icon={Search}
-            label={w.search}
-            quiet
-            active={searching}
-            onClick={() => {
-              setSearching(!searching);
-              setQuery("");
-            }}
-          />
-          {!trash && (
-            <Btn icon={Share2} label={w.life.share} quiet disabled={!notes.length} onClick={() => setSharing(true)} />
-          )}
-          {!trash && (
-            <Btn
-              icon={ListFilter}
-              label={w.filter}
-              quiet
-              active={filter || folder !== "all"}
-              onClick={() => setFilter(!filter)}
-            />
-          )}
-          {trash && (
-            <Btn
-              icon={ArrowLeft}
-              label={w.allNotes}
-              quiet
-              onClick={() => {
-                setTrash(false);
-                setQuery("");
-                setSearching(false);
-              }}
-            />
-          )}
+      {rowMenu.popup}
+      <aside className="pp-list" onDragEnter={openDropZone} onDragOver={openDropZone}
+        onDropCapture={event=>{
+          if ((event.target as Element).closest(".note-folders [data-drop]")) moving.current=undefined;
+        }}>
+        <LifeHeader title={trash ? w.recycle : folderName}
+          leading={!trash && <button type="button" className="pp-btn pp-quiet note-folder-trigger" aria-label={w.life.groups}
+            aria-haspopup="dialog" title={w.life.groups} aria-expanded={!!drawer}
+            onClick={()=>setDrawer({kind:"filter"})}><Folder size={20} strokeWidth={1.8}/></button>}>
+          {trash ? <EmptyTrash section="notes" /> : <>
+            <MoreMenu>
+              <Btn icon={Share2} label={w.life.share} disabled={!notes.length}
+                onClick={() => { setSharing(true)}}>{w.life.share}</Btn>
+              <Btn icon={Trash2} label={w.recycle} onClick={() => {
+                 setTrash(true); setQuery(""); exit();
+              }}>{w.recycle}</Btn>
+            </MoreMenu>
+          </>}
         </LifeHeader>
-        {searching && (
-          <div className="pp-row pp-search">
-            <Search size={16} />
-            <input
-              aria-label={w.search}
-              autoFocus
-              placeholder={w.searchTip}
-              className="pp-grow"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <Btn
-              icon={X}
-              quiet
-              label={w.clear}
-              small
-              onClick={() => {
-                setQuery("");
-                setSearching(false);
-              }}
-            />
-          </div>
-        )}
+        <div className="pp-row pp-search">
+          <Search size={16} />
+          <input aria-label={w.search} placeholder={w.searchTip} className="pp-grow"
+            value={query} onChange={(event) => setQuery(event.target.value)} />
+          {query && <Btn icon={X} quiet label={w.clear} small onClick={() => setQuery("")} />}
+        </div>
         {!trash && (
           <div className="life-tabs note-tags">
             <button
@@ -498,7 +575,7 @@ export function Notes({ jump }: { jump?: Jump }) {
               onClick={() => {
                 setTag("");
                 setTodo(false);
-                setFolder("all");
+                if (list.current) list.current.scrollTop = 0;
               }}
             >
               {w.all}
@@ -528,56 +605,18 @@ export function Notes({ jump }: { jump?: Jump }) {
             ))}
           </div>
         )}
-        {filter && !trash && (
-          <Dialog title={w.life.organize} close={() => setFilter(false)}>
-            <div className="pp-stack">
-              <div className="pp-row pp-wrap">
-                <Picker
-                  value={folder}
-                  items={[["all", w.all], ["", w.none], ...folders.map((f) => [f.id, f.doc.title] as [string, string])]}
-                  label={w.folder}
-                  onPick={setFolder}
-                />
-                <Btn icon={FolderPlus} label={w.newFolder} onClick={() => setEditFolder("")} />
-                {validFolder(folder) && (
-                  <Btn icon={Folder} label={w.renameFolder} onClick={() => setEditFolder(folder)} />
-                )}
-              </div>
-              <Btn
-                icon={Trash2}
-                label={w.recycle}
-                onClick={() => {
-                  setFilter(false);
-                  setTrash(true);
-                  setQuery("");
-                  setSearching(false);
-                  exit();
-                }}
-              >
-                {w.recycle}
-              </Btn>
-              <Sync />
-              <Btn label={w.done} primary onClick={() => setFilter(false)} />
-            </div>
-          </Dialog>
-        )}
-        {!trash && folder !== "all" && (
-          <div className="pp-row">
-            <Btn label={w.clear} small icon={X} onClick={() => setFolder("all")}>
-              {folders.find((f) => f.id === folder)?.doc.title ?? w.none}
-            </Btn>
-          </div>
-        )}
+        {drawer && !trash && <NoteFolders index={index} mode={drawer} current={folder}
+          select={filterBy} close={()=>setDrawer(undefined)}/>}
         <div className="pp-scroll note-items" ref={list}>
-          {notes.map(({ item, note, content, open, total }, index) => {
+          {notes.map(({ item, note, content, open, total }, position) => {
             const name = note.title || content.split("\n")[0] || w.untitled;
             const pinned = !!note.pinned && !trash;
-            const cover = !trash && assets(note).find(isPhoto);
+            const cover = !trash && assets({ ...note, stationery: undefined }).find(isPhoto);
             const subtitle = note.title ? content : content.split("\n").slice(1).join(" ");
-            const folderName = folders.find((f) => f.id === note.folder)?.doc.title;
+            const folderName = note.folder && index.byId.get(note.folder)?.doc.title;
             return (
               <div className="note-strip" key={item.id} data-pinned={pinned}>
-                {(!index || pinned !== !!notes[index - 1]?.note.pinned) && !trash && (
+                {(!position || pinned !== !!notes[position - 1]?.note.pinned) && !trash && (
                   <h2>
                     {pinned ? (
                       <>
@@ -593,6 +632,32 @@ export function Notes({ jump }: { jump?: Jump }) {
                   type="button"
                   className="pp-list-row"
                   data-note-id={item.id}
+                  draggable={!trash&&!mobile&&!item.draft&&!item.conflict}
+                  onDragStart={event=>{
+                    moving.current=item.id;
+                    event.dataTransfer.effectAllowed="move";
+                    event.dataTransfer.setData("application/x-easymint-note","move");
+                  }}
+                  onDragEnd={event=>{
+                    if (!moving.current) return;
+                    moving.current=undefined;
+                    // Chromium can acknowledge a move on a dynamically opened
+                    // dialog with dragend only. Never act on Escape or outside it.
+                    const target = document.elementFromPoint(event.clientX,event.clientY)
+                      ?.closest<HTMLButtonElement>('.note-folders [data-drop="true"]');
+                    if (event.dataTransfer.dropEffect==="move" && target) target.click();
+                    else setDrawer(d=>d?.kind==="drag"?undefined:d);
+                  }}
+                  {...rowMenu.bind(!trash && [{
+                    label: w.life.moveGroup, icon: FolderInput,
+                    run: () => setDrawer({kind:"move",id:item.id}),
+                  }, {
+                    label: w.delete, confirm: name, hint: w.activePlans,
+                    run: async () => {
+                      await port.command({ type: "edit", id: item.id, from: note, doc: { ...note, trashed: true } });
+                      if (id === item.id) exit();
+                    },
+                  }])}
                   aria-current={item.id === id}
                   onClick={(event) => {
                     if (!trash && !current) {
@@ -600,6 +665,7 @@ export function Notes({ jump }: { jump?: Jump }) {
                       transition(event.currentTarget, () => setId(item.id), ".pp-editor");
                     } else if (!trash) {
                       if (overview.current) overview.current.id = item.id;
+                      if (id!==item.id) setFresh(undefined);
                       setId(item.id);
                     }
                     else
@@ -637,8 +703,8 @@ export function Notes({ jump }: { jump?: Jump }) {
           })}
           {!notes.length && (
             <div className="pp-empty">
-              <NotebookPen size={32} strokeWidth={1.4} />
-              <p>{trash ? w.trashEmpty : search || tag || todo || folder !== "all" ? w.noMatch : w.noNote}</p>
+              {trash ? <Trash2 size={32} strokeWidth={1.5}/> : <NotebookPen size={40} strokeWidth={1.6} />}
+              <p>{trash ? w.trashEmpty : search || tag || todo ? w.noMatch : w.noNote}</p>
             </div>
           )}
         </div>
@@ -646,7 +712,7 @@ export function Notes({ jump }: { jump?: Jump }) {
         {!trash && (
           <LifeDock
             hint={w.life.askNotes}
-            icon={SquarePen}
+            icon={NotebookPen}
             label={w.newNote}
             text={w.life.new}
             action={() => void create()}
@@ -679,21 +745,7 @@ export function Notes({ jump }: { jump?: Jump }) {
           </Dialog>
         )}
       </aside>
-      {current && <NoteEditor key={current.id} entry={current} focus={current.id === newId} exit={exit} jump={jump} />}
-      {editFolder !== undefined && (
-        <EditField
-          label={editFolder ? w.renameFolder : w.newFolder}
-          value={folderItem?.doc.title ?? ""}
-          close={() => setEditFolder(undefined)}
-          onSave={(title) => {
-            const key = editFolder || uid();
-            void port
-              .command({ type: "edit", id: key, from: folderItem?.doc, doc: { kind: "folder", title } })
-              .then(() => setFolder(key))
-              .catch(showError);
-          }}
-        />
-      )}
+      {current && <NoteEditor key={current.id} entry={current} folders={index.groups} fresh={current.id === fresh?.id} exit={exit} jump={jump} />}
     </div>
   );
 }

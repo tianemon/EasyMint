@@ -34,17 +34,17 @@ it("limits credential access to the desktop page and refreshes tools only when a
     update(desktop, { action: "saveKey", provider: "deepseek", key: "  fixture  " });
     expect(refresh).not.toHaveBeenCalled();
     update(desktop, { action: "select", provider: "deepseek" });
-    expect(refresh).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
     expect(get(desktop)).toEqual({
       provider: "deepseek", fetchProvider: "tavily",
       keys: { tavily: "", deepseek: "fixture", baidu: "", doubao: "" },
     });
     update(desktop, { action: "saveKey", provider: "tavily", key: "saved-inactive" });
-    expect(refresh).toHaveBeenCalledTimes(2); // Enables fetch independently.
+    expect(refresh).not.toHaveBeenCalled();
     update(desktop, { action: "select", provider: "tavily" });
-    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
     update(desktop, { action: "selectFetch", provider: "off" });
-    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(refresh).toHaveBeenCalledOnce();
     expect(get(desktop)).toMatchObject({ provider: "tavily", fetchProvider: "off" });
   } finally {
     handlers.clear();

@@ -1,5 +1,5 @@
 import { MiBoImport } from "./MiBoImport";
-import { SecretInput } from "./SecretInput";
+import { KeyStorageHelp, SecretInput } from "./SecretInput";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS,
   type MiBoWebStatus, type MiBoWebUpdate, type WebAccessProvider, type WebFetchProvider } from "@shared/web-access";
@@ -125,11 +125,14 @@ export function MintBotWebSettings() {
       {WEB_ACCESS_PROVIDERS.map(id => {
         const label = uiText(`ui.WebCapabilityConfig.provider.${id}`);
         return <form className="space-y-1.5" key={id} onSubmit={event => { event.preventDefault(); void save(id); }}>
+          <div className="flex flex-wrap items-center gap-1">
           <label className="text-xs font-medium text-text-primary" htmlFor={`mintbot-host-key-${id}`}>
             {label} API Key · {uiText(saved.configured[id] ? "mintbot.hostWeb.configured" : "mintbot.hostWeb.unconfigured")}
           </label>
+          <KeyStorageHelp name={label+" API Key"} host />
+          </div>
           <div className="flex flex-wrap items-center gap-2">
-            <SecretInput configured={saved.configured[id]} containerClass="flex-[1_0_8rem] max-w-full" id={`mintbot-host-key-${id}`} className="em-input w-full px-2 py-1.5 text-xs"
+            <SecretInput configured={saved.configured[id]} savedLength={saved.keyLengths?.[id]} containerClass="flex-[1_0_8rem] max-w-full" id={`mintbot-host-key-${id}`} className="em-input w-full px-2 py-1.5 text-xs"
               maxLength={512} disabled={busy} spellCheck={false} placeholder={uiText("mintbot.hostWeb.keyPlaceholder")}
               value={drafts[id] ?? ""} onChange={event => { const key = event.currentTarget.value; setDrafts(previous => ({ ...previous, [id]: key })); }} />
             <button type="submit" className="settings-action settings-action--compact shrink-0" disabled={busy || !drafts[id]?.trim()}

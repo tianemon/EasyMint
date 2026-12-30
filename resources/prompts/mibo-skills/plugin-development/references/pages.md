@@ -14,6 +14,18 @@
 | mibo.message.actions | 选中消息的 text 与 messageRef |
 | mibo.file.actions | file 对象中的 id 和 name，不自动读取文件内容 |
 
+以剪辑插件为例，用户说“以后我发视频你帮我剪”时，可以只声明剪辑操作及其 tool。说“在功能里给我一个自己能用的剪辑页”时，声明页面、打开页面的命令和宫格入口。例如以下清单片段要求 ui.html 已实现剪辑交互。
+
+```json
+{
+  "views": [{"id":"editor","entry":"ui.html","operations":["trim"]}],
+  "commands": [{"id":"edit","openView":"editor"}],
+  "placements": [{"slot":"mibo.features","command":"edit"}]
+}
+```
+
+如果用户随后说“从宫格拿掉，点文件时再打开”，把该入口的 slot 改为 `mibo.file.actions`，页面从 context.file 取文件。保留原有工具和其他入口。write 提交 manifest 会替换整份清单，先读现有版本再改。停用整个插件会让对话工具也不可用。
+
 页面只运行在独立的受限容器，不能拿到宿主通用 RPC、其他页面内容、主机路径或凭据。把样式、脚本、图像放进自身资源。HTML 直接内嵌，TSX 可 import 本地 CSS。页面内网络默认不可用，所需外部操作在已获授权的主机操作中实现。
 
 等待 `const api=await window.mibo.ready()` 后可用 api.context、locale、dark、online。调用 `await api.call("操作ID",参数对象)` 获取结果，异常要显示原因。不要把离线编辑显示成已保存。api.onChange(fn) 监听主题与连接变化并返回取消订阅函数。api.onBack(fn) 可处理内部返回，返回 true 表示已处理，否则关闭页面。api.close() 关闭。不将页面状态自动写入对话。

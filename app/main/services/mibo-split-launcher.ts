@@ -25,6 +25,7 @@ export async function runSplitMiBoLauncher(opts:Options){
   const unlock=await lockMiBoRuntimeDirectory(path.join(folder,"launcher"));
   let edge:Awaited<ReturnType<typeof listenMiBoGuardEdge>>|undefined;
   let legacy:typeof edge;
+  let privateEdge:typeof edge;
   let worker:Child|undefined,guard:Child|undefined,guardStopped=false,guardServing=false,closing=false,activating:string|undefined,restartingGuard=false,restartingWorker=false;
   let journal:MiBoGuardJournal,identity:string|undefined;
   let awaitingCommit:{guard:Child;candidate:MiBoRuntimeRef;updateId:string}|undefined;
@@ -40,7 +41,7 @@ export async function runSplitMiBoLauncher(opts:Options){
     transmit(worker,{type:"mibo-runtime/guard-availability",ok:available(),
       version:guardServing?runningGuardVersion:undefined});
   };
-  function guardTarget(port?:number){edge?.setGuard(port);legacy?.setGuard(port);}
+  function guardTarget(port?:number){edge?.setGuard(port);legacy?.setGuard(port);privateEdge?.setGuard(port);}
   function start(ref:MiBoRuntimeRef|undefined,command:string,args:string[],env:NodeJS.ProcessEnv):Child{
     const dir=ref?generationPath(versions,ref):undefined;
     withMiBoOption(args,"version",ref?.version??opts.version);
@@ -77,7 +78,7 @@ export async function runSplitMiBoLauncher(opts:Options){
     worker=w;
     w.proc.once("close",()=>{
       if(worker!==w)return;
-      edge?.setWorker();worker=undefined;
+      edge?.setWorker();privateEdge?.setWorker();worker=undefined;
       state={...state,workerState:w.stopping?"stopping":state.workerState==="ready"?"stopped":"failed"};notify();
     });
     w.proc.on("message",raw=>{
@@ -125,7 +126,7 @@ export async function runSplitMiBoLauncher(opts:Options){
       assertLive();
       identity=ready.address.instanceId;
       state={type:"mibo-runtime/status",workerState:"ready",instanceId:identity,version:ready.version,ipc:ready.workerIpc};
-      edge!.setWorker(Number(port));notify();
+      edge!.setWorker(Number(port));privateEdge?.setWorker(Number(port));notify();
       const hostname=opts.host.includes(":")?"["+opts.host+"]":opts.host;
       return {...ready.address,url:(opts.cert?"https://":"http://")+hostname+":"+edge!.port};
     }catch(e){await stop(w,"mibo-host/stop");state={...state,workerState:"failed"};notify();throw e;}
@@ -261,6 +262,11 @@ export async function runSplitMiBoLauncher(opts:Options){
       persist({...journal,pending:undefined});
     }
     edge=await listenMiBoGuardEdge(opts.host,opts.port,opts.cert,opts.key,{separateGuard:true});
+    // Keep a private path to the same worker and guard if the laptop loses its LAN address.
+    // A failed optional bind must not prevent local startup.
+    if (opts.bootstrap && process.platform==="darwin" && opts.cert && !local(opts.host)) {
+      privateEdge = await listenMiBoGuardEdge("127.0.0.1",0,opts.cert,opts.key,{separateGuard:true}).catch(()=>undefined);
+    }
     // Existing custom reverse proxy configs may already target this private side port.
     if(opts.proxy&&opts.statusPort&&local(opts.host)&&process.env.EASYMINT_MIBO_MOBILE_TRUST_TLS_PROXY==="1")
       legacy=await listenMiBoGuardEdge("127.0.0.1",opts.statusPort,opts.cert,opts.key,{separateGuard:true,updatesOnly:true});
@@ -274,7 +280,7 @@ export async function runSplitMiBoLauncher(opts:Options){
     boot("worker-starting");
     try{
       const address=await startWorker(readMiBoWorkerSelection(folder,opts.version));
-      if(!closing)console.log(JSON.stringify({miboReady:true,...address}));
+      if(!closing)console.log(JSON.stringify({miboReady:true,...address,privatePort:privateEdge?.port}));
     }catch(error){
       console.error("[MiBo] worker startup failed",error);
       // Keep the guard available for recovery.
@@ -284,7 +290,7 @@ export async function runSplitMiBoLauncher(opts:Options){
   }finally{
     closing=true;
     try{await Promise.all([stop(worker,"mibo-host/stop"),stop(guard,"mibo-guard/stop")]);}
-    finally{await Promise.all([edge?.close(),legacy?.close()]);process.off("SIGTERM",shutdown);process.off("SIGINT",shutdown);
+    finally{await Promise.all([edge?.close(),legacy?.close(),privateEdge?.close()]);process.off("SIGTERM",shutdown);process.off("SIGINT",shutdown);
       if(opts.bootstrap){process.stdin.off("end",shutdown);process.stdin.destroy();}unlock();}
   }
 }

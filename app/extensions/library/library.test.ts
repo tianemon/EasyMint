@@ -117,3 +117,17 @@ it.each(["move", "restore"])("preserves a concurrent file created during %s", as
   if (deleted && "trashId" in deleted) await run({ method: "restore", trashId: deleted.trashId });
   expect((await store.read(src.path)).bytes.toString()).toBe("source");
 });
+
+it("clears only confirmed recycle bins and leaves active files and in-progress uploads alone", async()=>{
+  await store.save("keep.txt",Buffer.from("live"));
+  await store.save("docs/test.txt",Buffer.from("trash"));
+  const removed=await run({method:"delete",path:"docs"});
+  if (!("trashId" in removed)) throw Error("missing trash");
+  const clear={method:"empty-trash",ids:[removed.trashId]};
+  await expect(store.run(clear,"mobile",()=>{throw Error("revoked")})).rejects.toThrow("revoked");
+  await expect(run({...clear,ids:["../bad"]})).rejects.toThrow();
+  await expect(run(clear)).resolves.toMatchObject({removed:1});
+  expect(await run({method:"list",trash:true})).toMatchObject({total:0});
+  expect(await readFile(join(base,"library/keep.txt"),"utf8")).toBe("live");
+  await expect(run({method:"restore",trashId:removed.trashId})).rejects.toThrow();
+});

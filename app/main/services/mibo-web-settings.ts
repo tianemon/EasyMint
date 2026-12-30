@@ -3,6 +3,15 @@ import { z } from "zod";
 import { WEB_ACCESS_PROVIDERS, WEB_FETCH_PROVIDERS, type MiBoWebStatus, type WebAccessProvider, type WebAccessSettings } from "../../shared/web-access";
 import type { Store } from "./store";
 
+// Local hosts used to serialize every capability, including web:false,
+// whenever *any* switch changed. Keep explicit opt-outs distinct going forward.
+export function localWebEnabled(saved: Record<string, unknown>): boolean {
+  if (saved.web !== false) return true;
+  return saved.webExplicit !== true &&
+    ["project-read", "project-work", "dispatch", "memory", "schedule", "host-info"]
+      .every(id => typeof saved[id] === "boolean");
+}
+
 const provider = z.enum(WEB_ACCESS_PROVIDERS);
 const binding = { instanceId: z.uuid(), revision: z.string().regex(/^[a-f0-9]{64}$/u) };
 const key = z.string().trim().min(1).max(512).regex(/^[\x21-\x7e]+$/u);
@@ -16,6 +25,7 @@ export function miBoWebSettings(store: Pick<Store, "getWebAccessSettings" | "sav
   const revision = (settings: WebAccessSettings) => createHmac("sha256", revisionKey).update(JSON.stringify(settings)).digest("hex");
   function status(settings: WebAccessSettings): MiBoWebStatus {
     return { instanceId, revision: revision(settings), provider: settings.provider, fetchProvider: settings.fetchProvider,
+      keyLengths: Object.fromEntries(WEB_ACCESS_PROVIDERS.map(id => [id, settings.keys[id].length])),
       configured: Object.fromEntries(WEB_ACCESS_PROVIDERS.map(id => [id, Boolean(settings.keys[id])])) as Record<WebAccessProvider, boolean> };
   }
 

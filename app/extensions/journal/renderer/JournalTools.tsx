@@ -29,7 +29,10 @@ import {
 } from "lucide-react";
 import type { Annotation, Layer, Motif, Sheet } from "@shared/paper/model";
 import { papers } from "@shared/paper/model";
-import { avatars, LayerArt } from "./Artwork";
+import { avatars, LayerArt, PhotoFrame, transform } from "./Artwork";
+import { bodyId, layerName, templateLabel, titleId } from "./template-labels";
+import { asPhoto, fitText } from "./templates";
+import { inspectPhoto, photoTypes, usePhotoChoice } from "./PhotoChoice";
 import { Btn, Dialog, Picker, Toggle, storeFile, uid, usePaper } from "../../../renderer/src/components/paper/common";
 import type { Mode } from "./Canvas";
 import { copyLayer, readyLayer } from "./geometry";
@@ -150,7 +153,10 @@ export function DrawBar({
   );
 }
 export function Properties({ item, save, close }: { item: Layer; save: (layer: Layer) => void; close: () => void }) {
-  const { words: w } = usePaper();
+  const { port, words: w } = usePaper();
+  const photo = usePhotoChoice();
+  const [saving,setSaving]=useState(false);
+  const [error,setError]=useState("");
   const [draft, set] = useState(item);
   const tones = (["color", "ink", "accent"] as const).filter(tone => {
     if (tone === "ink") return item.kind !== "tape";
@@ -185,12 +191,17 @@ export function Properties({ item, save, close }: { item: Layer; save: (layer: L
   );
   const crop = draft.crop ?? { x: 0.5, y: 0.5, zoom: 1 };
   return (
-    <Dialog title={w.edit} close={close}>
-      <div className="pp-stack">
+    <Dialog title={w.edit} close={()=>{if(!saving)close()}}>
+      <div className="pp-stack" inert={saving}>
         <svg className="pp-prop-preview" aria-hidden="true"
           viewBox={[draft.w/2-pad,draft.h/2-pad,2*pad,2*pad].join(" ")}>
-          <LayerArt item={{ ...draft, x: 0, y: 0 }} />
+          {photo.selection
+            ? <g transform={transform({...draft,x:0,y:0})} opacity={draft.alpha}>
+                <PhotoFrame layer={draft} uri={photo.selection.url}/>
+              </g>
+            : <LayerArt item={{ ...draft, x: 0, y: 0 }} />}
         </svg>
+        {(draft.kind==="photo" || draft.kind==="group") && photo.control}
         {text && (
           <>
             <textarea
@@ -243,7 +254,7 @@ export function Properties({ item, save, close }: { item: Layer; save: (layer: L
             ))}
           </div>
         )}
-        {draft.kind === "photo" && (
+        {(draft.kind === "photo" || photo.selection) && (
           <>
             <h3>
               <Crop size={16} />
@@ -278,12 +289,27 @@ export function Properties({ item, save, close }: { item: Layer; save: (layer: L
         {outline && step(w.weight, "weight", item.kind === "path" ? 3 : Math.min(item.w,item.h)*0.025, 0, Math.max(64, item.weight ?? 0), 0.5)}
         {step(w.rotate, "angle", 0, -180, 180)}
         {step(w.opacity, "alpha", 1, 0.05, 1, 0.01)}
+        {error && <small role="alert">{error}</small>}
         <Btn
           label={w.done}
           primary
-          onClick={() => {
+          disabled={photo.busy||saving}
+          onClick={async () => {
+            if (photo.selection) {
+              setSaving(true);
+              try {
+                const asset=await storeFile(port,photo.selection.file);
+                save({...asPhoto(draft,asset),crop:draft.crop});
+                close();
+              } catch (e) {
+                setError(e instanceof Error ? e.message : String(e));
+              } finally { setSaving(false); }
+              return;
+            }
             const next = { ...draft };
-            if (text && next.text) {
+            if (next.kind==="text" && next.text && (templateLabel(next)===bodyId || templateLabel(next)===titleId) && next.size===item.size) {
+              next.size=fitText(next.text,next,next.size??36);
+            } else if (text && next.text) {
               const size = next.size ?? 36;
               const lines = next.text
                 .split("\n")
@@ -293,6 +319,7 @@ export function Properties({ item, save, close }: { item: Layer; save: (layer: L
                 );
               next.h = Math.max(next.h, Math.ceil(size * lines * 1.35));
             }
+            if(next.kind!=="photo")delete next.crop;
             save(next);
             close();
           }}
@@ -327,12 +354,10 @@ export function Materials({ sheet, add, close }: { sheet: Sheet; add: (value: La
   async function photo(picked: File) {
     setLoading(true);
     try {
-      const asset = await storeFile(port, picked);
       const url = URL.createObjectURL(picked);
       try {
-        const image = new window.Image();
-        image.src = url;
-        await image.decode();
+        const image = await inspectPhoto(picked,url).catch(()=>{throw Error(w.life.invalidPhoto)});
+        const asset = await storeFile(port, picked);
         const scale = Math.min((sheet.width * 0.68) / image.width, (sheet.height * 0.6) / image.height);
         const width = image.width * scale,
           height = image.height * scale;
@@ -362,7 +387,7 @@ export function Materials({ sheet, add, close }: { sheet: Sheet; add: (value: La
         <input
           hidden
           type="file"
-          accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
+          accept={photoTypes}
           ref={file}
           onChange={(e) => {
             const image = e.target.files?.[0];
@@ -445,7 +470,7 @@ export function Layers({
                 close();
               }}
             >
-              {l.label || l.text || w[l.kind]}
+              {layerName(l,w)}
             </button>
             <Btn
               label={l.locked ? w.unlock : w.lock}

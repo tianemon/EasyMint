@@ -9,6 +9,7 @@ import {
   rename,
   unlink,
   rmdir,
+  rm,
   writeFile,
   link,
   copyFile,
@@ -47,6 +48,7 @@ const command = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("mkdir"), path: text.min(1) }),
   z.strictObject({ method: z.literal("move"), ...target, to: text.min(1) }),
   z.strictObject({ method: z.literal("delete"), ...target }),
+  z.strictObject({ method: z.literal("empty-trash"), ids: z.array(z.uuid()).min(1) }),
   z.strictObject({ method: z.literal("restore"), trashId: z.uuid(), to: text.optional() }),
   z.strictObject({ method: z.literal("read"), ...target, offset: natural }),
   z.strictObject({
@@ -429,6 +431,25 @@ export class LibraryStore {
         guard();
         await mkdir(dest, { mode: 0o700 });
         return (await this.get(root, q.path)).info;
+      }
+      if (q.method === "empty-trash") {
+        const parent = await this.internal(root);
+        const buckets = [];
+        for (const id of new Set(q.ids)) {
+          const dir = path.join(parent, id);
+          if (!(await stat(dir))?.isDirectory()) throw Error("回收记录已变化，请刷新。");
+          await this.original(dir);
+          const data = path.join(dir, "data");
+          if (!valid(await lstat(data))) throw Error("回收记录异常");
+          buckets.push({ dir, data });
+        }
+        for (const { dir, data } of buckets) {
+          guard();
+          await rm(data, { recursive:true });
+          await unlink(path.join(dir, "path"));
+          await rmdir(dir);
+        }
+        return { removed: buckets.length };
       }
       if (q.method === "restore") {
         const dir = path.join(await this.internal(root), q.trashId);

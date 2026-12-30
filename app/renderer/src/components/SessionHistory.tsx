@@ -1,4 +1,5 @@
-import { Archive, Clock, LoaderCircle, Pin } from "lucide-react";
+import { ContextMenu } from "./ContextMenu";
+import { Archive, Clock, LoaderCircle, Pin, PinOff, Pencil, Trash2 } from "lucide-react";
 import { toast } from "./ui/Toast";
 import { appMessage } from "../lib/i18n";
 import { appText } from "../lib/i18n";
@@ -113,12 +114,7 @@ export function SessionHistory({
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
 
-  // Close context menu on click outside or Escape
-  useEffect(() => {
-    const close = () => setMenu((m) => m.visible ? { ...m, visible: false } : m);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, []);
+  const closeMenu = useCallback(() => setMenu(m => m.visible ? { ...m, visible: false } : m), []);
 
   const handleContextMenu = (e: React.MouseEvent, s: SessionItem) => {
     e.preventDefault();
@@ -130,14 +126,12 @@ export function SessionHistory({
     if (!menu.sessionId) return;
     setEditingId(menu.sessionId);
     setEditTitle(menu.title);
-    setMenu((m) => ({ ...m, visible: false }));
   };
 
   const handlePin = async () => {
     if (!menu.sessionId) return;
     const nowPinned = await window.electronAPI.conv.togglePin(menu.sessionId);
     setSessions((prev) => prev.map((s) => s.sessionId === menu.sessionId ? { ...s, pinnedAt: nowPinned ? Date.now() : undefined } : s));
-    setMenu((m) => ({ ...m, visible: false }));
   };
 
   // 删除前先弹确认(自定义弹窗,与项目弹层风格一致)——直接删除不可恢复
@@ -145,7 +139,6 @@ export function SessionHistory({
   const handleDelete = () => {
     if (!menu.sessionId) return;
     setPendingDelete(menu.sessionId);
-    setMenu((m) => ({ ...m, visible: false }));
   };
   const doDelete = async (sessionId: string) => {
     try {
@@ -172,7 +165,6 @@ export function SessionHistory({
     await window.electronAPI.conv.archiveSession(menu.sessionId);
     setSessions((prev) => prev.filter((s) => s.sessionId !== menu.sessionId));
     closeTabBySession(menu.sessionId);
-    setMenu((m) => ({ ...m, visible: false }));
     onArchived?.();
   };
 
@@ -277,32 +269,16 @@ export function SessionHistory({
         </div>
       )}
 
-      {/* Context menu —— hover 项内缩圆角(圆角外不露尖角),无分隔线 */}
-      {menu.visible && (
-        <div className="fixed z-dropdown bg-surface-elevated border border-border rounded-[var(--radius-lg)] shadow-xl py-1 px-1 min-w-[96px]" style={{ left: menu.x, top: menu.y }}
-          ref={(el) => {
-            if (!el) return;
-            const h = el.offsetHeight;
-            if (menu.y + h > window.innerHeight) {
-              el.style.top = "auto";
-              el.style.bottom = `${window.innerHeight - menu.y}px`;
-            }
-          }}>
-          <button className="w-full text-left px-1.5 py-1 text-sm text-text-primary hover:bg-surface-hover rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handlePin}>
-            <Pin className="w-3 h-3 shrink-0" aria-hidden="true" />
-            {menu.pinned ? uiText("ui.SessionHistory.unpin") : uiText("ui.SessionHistory.pinned")}
-          </button>
-          <button className="w-full text-left px-1.5 py-1 text-sm text-text-primary hover:bg-surface-hover rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handleRename}>
-            <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            {uiText("ui.SessionHistory.rename")}</button>
-          <button className="w-full text-left px-1.5 py-1 text-sm text-text-primary hover:bg-surface-hover rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handleArchive}>
-            <Archive className="w-3 h-3 shrink-0" aria-hidden="true" />
-            {uiText("ui.SessionHistory.archive")}</button>
-          <button className="w-full text-left px-1.5 py-1 text-sm text-danger hover:bg-danger-bg rounded-[var(--radius-lg)] transition-colors flex items-center gap-1.5" onClick={handleDelete}>
-            <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
-            {uiText("ui.AgentTemplateSettings.delete")}</button>
-        </div>
-      )}
+      {menu.visible && <ContextMenu keyboard borderless onClose={closeMenu} menu={{
+        x: menu.x, y: menu.y,
+        items: [
+          { label: uiText(menu.pinned ? "ui.SessionHistory.unpin" : "ui.SessionHistory.pinned"),
+            icon: menu.pinned ? <PinOff size={14}/> : <Pin size={14}/>, onClick: handlePin },
+          { label: uiText("ui.SessionHistory.rename"), icon: <Pencil size={14}/>, onClick: handleRename },
+          { label: uiText("ui.SessionHistory.archive"), icon: <Archive size={14}/>, onClick: handleArchive },
+          { label: uiText("ui.AgentTemplateSettings.delete"), icon: <Trash2 size={14}/>, danger: true, onClick: handleDelete },
+        ],
+      }} />}
 
       {/* 删除确认弹窗 */}
       {pendingDelete && (
@@ -358,7 +334,7 @@ function SessionItemRow({ session, stamp, active, editingId, editTitle, onSelect
       <div className="px-3 py-1 flex gap-1">
         <input
           autoFocus
-          className="flex-1 px-2 py-1 text-xs bg-surface border border-border rounded-[var(--radius-lg)] outline-none text-text-primary"
+          className="flex-1 min-w-0 px-2 py-1 text-xs em-input text-text-primary"
           value={editTitle}
           onChange={(e) => onEditTitle(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") onCommitRename(); if (e.key === "Escape") onCancelEdit(); }}

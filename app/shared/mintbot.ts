@@ -331,6 +331,7 @@ interface MintBotTaskMessageOrigin {
 export interface MintBotTaskRun extends MintBotTaskSummary {
   /** Host snapshot; public task APIs return only the template reference and observed loadout. */
   trackedSession?: boolean;
+  sessionMode?: "steer" | "followUp";
   canGuide?: boolean;
   preparedRole?: PreparedRole;
   workerSettings?: MintBotWorkerSettings;

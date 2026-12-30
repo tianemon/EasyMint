@@ -7,6 +7,11 @@ config.resolver.nodeModulesPaths = [
   path.resolve(process.env.EM_MOBILE_NODE_MODULES),
 ];
 config.resolver.resolveRequest = (ctx, name, platform) => {
+  if (process.env.EM_PORTRAIT_DEMO === "1" && name === "expo-secure-store")
+    return { type: "sourceFile", filePath: path.join(root, "voice-store.js") };
+  if (process.env.EM_VOICE_DEMO === "1" && name === "expo-secure-store" &&
+      ctx.originModulePath.endsWith("voice-settings.ts"))
+    return { type: "sourceFile", filePath: path.join(root, "voice-store.js") };
   const local = path.resolve(path.dirname(ctx.originModulePath), name);
   if (
     local === path.resolve(root, "src/mibo/link") ||

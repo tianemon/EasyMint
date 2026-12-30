@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { createRef } from "react";
 import { emptyView, type Command, type PaperPort, type PaperView } from "@shared/paper/client";
 import type { Section } from "@shared/paper/model";
-import type { PaperAppearance } from "@shared/paper/appearance";
 import PaperWorkspace from "./Workspace";
 import type { Jump } from "./common";
 
@@ -15,8 +14,7 @@ interface Appearance {
 type Message =
   | {
       type: "init";
-      preference?: PaperAppearance;
-      section: Section;
+      section: Section | "schedule";
       jump?: Jump;
       appearance: Appearance;
       view: PaperView;
@@ -38,13 +36,14 @@ const back = createRef<(() => boolean) | null>();
 const root = createRoot(document.getElementById("root")!);
 const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
 const listeners = new Set<() => void>();
-function request<T>(action: Command | { type: "export"; name: string; data: string }): Promise<T> {
+function request<T>(action: Command | {type:"computer-plans"} | { type: "pick-files"; dir:string } | { type: "export"; name: string; data: string }): Promise<T> {
   return new Promise((resolve, reject) => {
     const id = ++next;
     pending.set(id, { resolve: (result) => resolve(result as T), reject });
     send({ type: "command", id, action });
   });
 }
+const listComputer = () => request<import("@shared/paper/model").ScheduleSummary[]>({type:"computer-plans"});
 const port: PaperPort = {
   view: () => view,
   subscribe: (fn) => {
@@ -57,7 +56,6 @@ const port: PaperPort = {
 };
 const onChat = (draft?: string) => send({ type: "chat", draft });
 const onClose = () => send({ type: "close" });
-const onAppearanceChange = (value: PaperAppearance) => send({ type: "preference", value });
 const saveFile = async (name: string, blob: Blob) => {
   const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -90,10 +88,10 @@ window.receivePaper = (message) => {
           back={back}
           jump={message.jump}
           saveFile={saveFile}
+          listComputer={listComputer}
+          pickFiles={dir => request<void>({ type:"pick-files",dir })}
           onChat={onChat}
           onClose={onClose}
-          initialAppearance={message.preference}
-          onAppearanceChange={onAppearanceChange}
         />,
       );
       break;

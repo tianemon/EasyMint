@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Check, CircleHelp } from "lucide-react";
+import { Check, ChevronRight, CircleHelp } from "lucide-react";
 import type { OutputMode } from "@shared/collaboration";
 import { createPortal } from "react-dom";
 import { uiText, useUiLocale } from "../lib/i18n";
@@ -86,7 +86,9 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
       const aboveInput = box.bottom <= button.getBoundingClientRect().top;
       const bottom = aboveInput ? box.bottom : window.innerHeight - inset;
       const top = Math.min(row.getBoundingClientRect().top, bottom - flyout.offsetHeight);
-      flyout.style.left = `${box.right + levelsGap}px`;
+      const right = box.right + levelsGap;
+      const left = box.left - levelsGap - flyout.offsetWidth;
+      flyout.style.left = `${right + flyout.offsetWidth > window.innerWidth - inset && left >= inset ? left : right}px`;
       flyout.style.top = `${Math.max(inset, top)}px`;
     };
     place();
@@ -169,7 +171,7 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
       }}>
       <span className="composer-model-name">{label}</span>{model && <span className="composer-thinking-level">{levelLabel}</span>}
     </button>
-    {open && <ComposerPopover anchor={trigger} panel={panel} adjacentPanel={levelPanel} reserveEnd={levelsWidth + levelsGap}
+    {open && <ComposerPopover anchor={trigger} panel={panel} align="center" adjacentPanel={levelPanel} reserveEnd={levelsWidth + levelsGap}
       id={id} onDismiss={dismiss} onKeyDown={navigate} aria-label={uiText("ui.ChatInput.modelAndThinking")} className="composer-model-popup">
       <div ref={modelList} className="composer-model-models" role="listbox" aria-label={uiText("settings.providers")}>
         {models.map((modelId) => <button key={modelId} type="button" role="option" className="composer-option"
@@ -177,6 +179,7 @@ export function ChatModelPicker({ active, model, models, labels, thinkingLevel, 
           onMouseEnter={(event) => showPreview(modelId, event.currentTarget)} onMouseLeave={hidePreview}
           onFocus={(event) => { if (!initialFocus.current) showPreview(modelId, event.currentTarget); }} onClick={() => void choose(modelId)}>
           <span>{labels[modelId] ?? modelId}</span>
+          <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
         </button>)}
       </div>
       {outputMode !== undefined && <div className="composer-model-output">

@@ -70,9 +70,7 @@ function toggleFor(label: string): HTMLButtonElement {
 }
 
 function activeTab(): string {
-  const buttons = [...document.querySelectorAll<HTMLButtonElement>("button")];
-  const active = buttons.filter((node) => node.className.includes("bg-accent text-text-inverse"));
-  return active.map((node) => node.textContent ?? "").join("|");
+  return container.querySelector('button[aria-pressed="true"]')?.textContent ?? "";
 }
 
 async function flush(): Promise<void> {

@@ -4,6 +4,7 @@ import { detectPlatform } from './core/platform';
 import { BUILD_STAMP } from './core/build-info';
 import './styles/tokens.css';
 import './styles/app.css';
+import './ui/components/project-cards.css';
 
 /** 构建标记也挂到 <html>，远程调试/排查「手机跑的是哪一次构建」时不用点进设置页。 */
 document.documentElement.dataset.build = BUILD_STAMP;

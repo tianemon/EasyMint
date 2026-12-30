@@ -59,8 +59,8 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
 
       {/* 任务列表浮层(向上展开,覆盖输入卡片上方;最多显示 5 行,超出滚动) */}
       {expanded && (
-        <div className="absolute bottom-full left-0 mb-1 w-72 max-h-[210px] overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-surface-elevated shadow-xl z-dropdown text-xs">
-          <div className="px-3 py-1.5 bg-accent-bg text-text-secondary font-medium">
+        <div className="absolute bottom-full left-0 mb-1 w-72 max-h-[210px] overflow-y-auto rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl z-dropdown text-xs">
+          <div className="px-3 py-1.5 bg-[var(--surface-inset)] text-text-secondary font-medium">
             {uiText("ui.AgentBar.runningAgents")}{agentTasks.length})
           </div>
           <div className="divide-y divide-border/60">
@@ -78,7 +78,7 @@ export function AgentBar({ sessionId }: { sessionId?: string }): JSX.Element | n
                 <button
                   type="button"
                   onClick={() => stopTask(task)}
-                  className="shrink-0 px-2 py-0.5 rounded-[var(--radius-lg)] border border-danger-border text-danger hover:bg-danger-soft transition-colors"
+                  className="shrink-0 px-2 py-0.5 rounded-[var(--radius-lg)] bg-danger-soft text-danger hover:bg-danger-soft transition-colors"
                  
                 >
                   {uiText("ui.AgentBar.stop")}</button>

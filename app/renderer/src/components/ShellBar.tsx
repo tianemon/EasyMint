@@ -61,8 +61,8 @@ export function ShellBar({ sessionId }: { sessionId?: string }): JSX.Element | n
 
       {/* 命令列表浮层(向上展开,覆盖输入卡片上方) */}
       {expanded && (
-        <div className="absolute bottom-full left-0 mb-1 w-max min-w-[224px] max-w-[320px] max-h-64 overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-surface-elevated shadow-xl z-dropdown text-xs">
-          <div className="px-3 py-1.5 bg-accent-bg text-text-secondary font-medium">
+        <div className="absolute bottom-full left-0 mb-1 w-max min-w-[224px] max-w-[320px] max-h-64 overflow-y-auto rounded-[var(--radius-lg)] bg-surface-elevated shadow-xl z-dropdown text-xs">
+          <div className="px-3 py-1.5 bg-[var(--surface-inset)] text-text-secondary font-medium">
             {uiText("ui.ShellBar.runningShells")}{shellTasks.length})
           </div>
           <div className="divide-y divide-border/60">
@@ -83,7 +83,7 @@ export function ShellBar({ sessionId }: { sessionId?: string }): JSX.Element | n
                   <button
                     type="button"
                     onClick={() => stopShell(task.id)}
-                    className="shrink-0 px-2 py-0.5 rounded-[var(--radius-lg)] border border-danger-border text-danger hover:bg-danger-soft transition-colors"
+                    className="shrink-0 px-2 py-0.5 rounded-[var(--radius-lg)] bg-danger-soft text-danger hover:bg-danger-soft transition-colors"
                    
                   >
                     {uiText("ui.AgentBar.stop")}</button>

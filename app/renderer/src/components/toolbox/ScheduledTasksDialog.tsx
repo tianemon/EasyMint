@@ -14,7 +14,7 @@ const systemZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const localDate = (time: number) => new Date(time).toLocaleDateString("sv-SE");
 const modelKey = (model: { provider: string; id: string }) => JSON.stringify([model.provider, model.id]);
 const emptyOptions: ScheduledTaskOptions = { projects: [], models: [] };
-const actionClass = "btn-muted rounded-[var(--radius-lg)] px-3 py-1.5 text-xs disabled:opacity-50";
+const actionClass = "settings-action rounded-[var(--radius-lg)] px-3 py-1.5 text-xs disabled:opacity-50";
 const fieldClass = "em-input w-full px-3 py-2";
 const zones = [...new Set([systemZone(), "Asia/Shanghai", "UTC", ...Intl.supportedValuesOf("timeZone")])];
 
@@ -102,7 +102,7 @@ export function ScheduledTasksDialog({projectPath,onClose}:{projectPath:string;o
         const target = task.newSession ? undefined : task.sessionTarget;
         const project = task.projectId && options.projects.find(project => project.id === task.projectId);
         const runState = running ? "running" : queued ? "queued" : undefined;
-        return <article key={task.id} className="rounded-[var(--radius-lg)] bg-surface-alt p-3">
+        return <article key={task.id} className="rounded-[var(--radius-lg)] em-inset p-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h3 className="break-words font-medium text-text-primary">{task.title}</h3>
@@ -129,13 +129,13 @@ export function ScheduledTasksDialog({projectPath,onClose}:{projectPath:string;o
           </div>
           {runs.length > 0 && <details className="mt-2 text-xs text-text-secondary">
             <SettingsSummary className="select-none">{copy("history")}</SettingsSummary>
-            <ul className="mt-2 space-y-2">{runs.map(run => <li key={run.id} className="rounded-[var(--radius-md)] bg-surface p-2">
+            <ul className="mt-2 space-y-2">{runs.map(run => <li key={run.id} className="rounded-[var(--radius-md)] bg-[var(--surface-panel)] p-2">
               <p>{dateTime(run.scheduledAt, task.schedule.timeZone)} · {copy(task.kind === "reminder" && run.state === "completed" ? "reminderTriggered" : `runState.${run.state}`)}</p>
               {run.result && <p className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words text-text-primary">{run.result}</p>}
             </li>)}</ul>
           </details>}
         </article>;
-      })}</div> : <p className="rounded-[var(--radius-lg)] bg-surface-alt px-4 py-6 text-center text-xs text-text-secondary">
+      })}</div> : <p className="rounded-[var(--radius-lg)] em-inset px-4 py-6 text-center text-xs text-text-secondary">
         {copy(list ? "empty" : "loading")}
       </p>}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
@@ -208,7 +208,7 @@ function ScheduleForm({ input, target, options, busy, editing, change, cancel, s
         value={input.projectId ?? ""} onChange={projectId => change({ ...input, projectId: projectId || undefined })}
         options={[{ value: "", label: copy("isolatedWorkspace") }, ...options.projects.map(({ id, name }) => ({ value: id, label: name }))]} /></Field>}
     </div>
-    {input.kind === "agent" && <details className="space-y-3 rounded-[var(--radius-lg)] bg-surface-alt px-4 py-3">
+    {input.kind === "agent" && <details className="space-y-3 rounded-[var(--radius-lg)] em-inset px-4 py-3">
       <SettingsSummary className="select-none text-xs text-text-secondary">{copy("advanced")}</SettingsSummary>
       <div className="grid grid-cols-2 gap-3">
         <Field text={copy("notification")} htmlFor="schedule-notify"><Select {...select} id="schedule-notify" value={input.notification ?? "important"}

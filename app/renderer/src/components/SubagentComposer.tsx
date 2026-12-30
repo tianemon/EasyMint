@@ -108,7 +108,7 @@ export function SubagentComposer({owner,running,stopping,onStop,onSend}: {
         <VoiceInputButton owner={owner} active={!preparing} control={control} onPhaseChange={setPhase}
           onStart={voiceInsertion.begin} onText={voiceInsertion.insert} onReadyToSend={()=>void send(voiceFollowUp.current)} />
         {running && <button type="button" aria-label={uiText("ui.AgentBar.stop")} disabled={stopping}
-          onClick={onStop} className="stop-btn disabled:opacity-40"><Square size={16} fill="currentColor" stroke="none" aria-hidden="true" /></button>}
+          onClick={onStop} className="stop-btn"><Square size={16} fill="currentColor" stroke="none" aria-hidden="true" /></button>}
         {(!running || phase!=="idle" || draft.trim() || files.length>0) &&
           <ChatSendButton transcribing={phase==="transcribing"} disabled={locked || (phase==="idle" && !draft.trim() && !files.length)} onClick={()=>requestSend()} />}
       </div>

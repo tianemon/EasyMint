@@ -14,13 +14,13 @@ it("shows a saved key as dots and only checks the reuse option before a key is c
   const close = vi.fn();
   const revealKey = vi.fn(async () => "fixture-local-dictation-key");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  Object.assign(window, { electronAPI: { voiceInput: { canReuseDeepSeekKey, revealKey } } });
+  Object.assign(window, { electronAPI: { voiceInput: { keyLength: async () => 27, canReuseDeepSeekKey, revealKey } } });
   try {
     await uiI18n.changeLanguage("zh-CN");
     await act(async () => root.render(createElement(VoiceInputSettingsDialog, { configured: true, onClose: close })));
     const key = () => document.querySelector<HTMLInputElement>('input[type="password"]')!;
     const dialog = () => document.querySelector('[role="dialog"]')!;
-    expect(key().placeholder).toMatch(/^•+$/u);
+    expect(key().placeholder).toBe("•".repeat(27));
     expect(key().value).toBe("");
     const field = key();
     const eye = field.parentElement!.querySelector("button")!;

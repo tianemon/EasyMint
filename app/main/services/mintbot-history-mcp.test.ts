@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ProjectService } from "./project-service";
-import { createMintBotHistoryTools, historyServer, type MintBotProjectReader } from "./mintbot-history-mcp";
+import { projectSessionStatus, createMintBotHistoryTools, historyServer, type MintBotProjectReader } from "./mintbot-history-mcp";
 import { readProjectSession, readProjectSessionBranch, selectedRange } from "./project-session-read";
 import { getDefineToolFn } from "./pi-sdk";
 import { createProjectMemoryReadTool } from "./mintbot-project-memory";
@@ -299,6 +299,22 @@ it.each(["project_access_denied","device_offline"] as const)("passes %s to the m
   expect((response.content[0] as {text:string}).text).toBe(JSON.stringify(restricted));
   expect(response.details).toEqual({});
   expect(onRead).not.toHaveBeenCalled();
+});
+
+it("preserves target device status and only resolves missing states locally", async () => {
+  const busy = {busy:true,running:true,sdkIdle:false,waiting:false,compacting:false,pendingAsks:[]};
+  expect(projectSessionStatus({...busy,waiting:true})).toBe("waiting");
+  expect(projectSessionStatus({...busy,compacting:true})).toBe("compacting");
+  expect(projectSessionStatus({...busy,running:false,busy:false})).toBe("idle");
+  const reader = {read:async()=>({projectId:"b", sessions:[{sessionId:"remote",status:"waiting"},
+    {sessionId:"local"},{sessionId:"offline"}]})} as unknown as MintBotProjectReader;
+  const status=vi.fn((id:string)=>id==="local"?projectSessionStatus(busy):undefined);
+  const [tool]=createMintBotHistoryTools(await getDefineToolFn(),projects,()=>({}),undefined,
+    {source:()=>undefined,recent:async()=>null,status},reader);
+  const result=await tool.execute("list",{action:"list_sessions",project:"b"},undefined,undefined,{} as never);
+  expect(JSON.parse((result.content[0] as {text:string}).text).sessions).toMatchObject([
+    {status:"waiting"},{status:"running"},{status:"unknown"}]);
+  expect(status).not.toHaveBeenCalledWith("remote","b");
 });
 
 it("returns plain native MCP text without journal fields or escape noise", async () => {

@@ -52,6 +52,7 @@ it("keeps MiBo independent and never activates a previous desktop binding", asyn
   await save({ base: (await cfg.read()).nativeAi, changes });
   const read = await cfg.read();
   expect(JSON.stringify(read)).not.toMatch(/key-(mint|bot)/);
+  expect(read.nativeAi.customImages?.[0]).toMatchObject({apiKey:"",keyLength:"key-bot".length});
   expect(read.nativeAi.imageModel).toEqual(changes.imageModel);
   const alias={...changes.customImages[0]!,id:"em-image-alias",baseUrl:changes.customImages[0]!.baseUrl+"/"};
   await expect(save({base:read.nativeAi,importedId:alias.id,changes:{customImages:[...read.nativeAi.customImages!,alias]}})).rejects.toThrow("已存在");

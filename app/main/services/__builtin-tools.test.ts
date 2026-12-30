@@ -1,13 +1,4 @@
-/**
- * 内置能力的**启用判据**守卫（用户 2026-09-15 拍板：不再设开关，填写 key 即启用）。
- *
- * 此前判据是两个条件：「`builtinTools.<能力>` 开关为真 **且** 对应 key 非空」。于是存在
- * **静默失效**——用户填了 key 但没打开开关，界面上看不出任何差别，模型那边工具就是不出现
- * （与"装完依赖不重置沙盒缓存"同类的坑）。现在判据只剩 key 本身：填了即启用、清空即停用。
- *
- * 这里直接把「有 key、没有 builtinTools 字段」钉成必须为真的用例——若哪天有人把开关判据加回来，
- * 这条必红。
- */
+/** Credential readiness for web requests. Registration is covered by web-default-tools.test.ts. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** 被测模块读的配置文件内容（每次用例前替换） */
@@ -31,7 +22,7 @@ import { isToolEnabled } from "./api-clients";
 
 beforeEach(() => { settings = {}; });
 
-describe("内置能力只看 key", () => {
+describe("联网请求的凭据是否就绪", () => {
   it("填了 Tavily key 即两项都可用——**配置里根本没有 builtinTools 字段**（旧开关已废弃）", () => {
     settings = { apiKeys: { TAVILY_API_KEY: "tvly-xxx" } };
     expect(isToolEnabled("webSearch")).toBe(true);
@@ -44,7 +35,7 @@ describe("内置能力只看 key", () => {
     expect(isToolEnabled("webFetch")).toBe(false);
   });
 
-  it("旧识图密钥不会启用联网工具", () => {
+  it("旧识图密钥不能用作联网凭据", () => {
     settings = { apiKeys: { VISION_API_KEY: "legacy-key" } };
     expect(isToolEnabled("webSearch")).toBe(false);
     expect(isToolEnabled("webFetch")).toBe(false);

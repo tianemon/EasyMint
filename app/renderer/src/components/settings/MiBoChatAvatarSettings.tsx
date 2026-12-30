@@ -73,16 +73,26 @@ export function MiBoChatAvatarSettings({initiallyOpen,style}:{initiallyOpen:bool
 export function MiBoAvatarFollowSwitch({disabled}:{disabled:boolean}){
   const {prefs,ready,edit}=useMiBoChatAvatar();
   const [pending,setPending]=useState(false),[failed,setFailed]=useState(false);
-  async function toggle(enabled:boolean){
+  async function saveFollow(change: Extract<MiBoChatAvatarEdit,{kind:"follow"|"follow-variant"}>){
     setPending(true);setFailed(false);
-    try{await edit({kind:"follow",enabled});}
+    try{await edit(change);}
     catch{setFailed(true);}finally{setPending(false);}
   }
   const label=uiText("mibo.avatar.follow");
   return <div>
     <div className="flex items-center justify-between gap-3 text-left text-sm text-text-secondary">
-      <span>{label}</span><Toggle ariaLabel={label} checked={prefs.followAppearance} disabled={disabled||!ready||pending} onChange={enabled=>void toggle(enabled)}/>
+      <span>{label}</span><Toggle ariaLabel={label} checked={prefs.followAppearance} disabled={disabled||!ready||pending} onChange={enabled=>void saveFollow({kind:"follow",enabled})}/>
     </div>
+    {prefs.followAppearance&&<div className="mt-2 flex flex-wrap gap-2" role="group" aria-label={label}>
+      {(["color","svg"] as const).map(variant=>{
+        const active=(prefs.followVariant??"color")===variant;
+        return <button type="button" key={variant} className="settings-action" aria-pressed={active}
+          data-tone={active?"accent":"quiet"} disabled={disabled||!ready||pending}
+          onClick={()=>{if(!active)void saveFollow({kind:"follow-variant",variant});}}>
+          {uiText(variant==="color"?"mibo.avatar.illustrated":"mibo.avatar.vector")}
+        </button>;
+      })}
+    </div>}
     {failed&&<p role="alert" className="text-xs text-danger">{uiText("mintbot.layoutSaveFailed")}</p>}
   </div>;
 }

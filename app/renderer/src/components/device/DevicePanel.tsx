@@ -1,3 +1,4 @@
+import { Toggle } from "../ui/Toggle";
 import { LoaderCircle, X } from "lucide-react";
 import { appText } from "../../lib/i18n";
 import { formatRelativeTimestamp } from "../../lib/locale-format";
@@ -25,7 +26,7 @@ const formatLastSeen = formatRelativeTimestamp;
 function PairedRow({ device, onUnpair, onSend, onConnect }: { device: PairedDevice; onUnpair: (id: string) => void; onSend: (id: string) => void; onConnect: (id: string) => void }): JSX.Element {
   useUiLocale();
   return (
-    <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] border border-border bg-surface">
+    <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] em-panel">
       <span className={`w-2 h-2 rounded-full shrink-0 ${device.online ? "bg-success" : "bg-text-muted/40"}`} />
       <div className="flex-1 min-w-0">
         <div className="text-xs text-text-primary truncate">{device.name}</div>
@@ -53,7 +54,7 @@ function PairedRow({ device, onUnpair, onSend, onConnect }: { device: PairedDevi
       )}
       <button
         type="button"
-        className="text-[length:var(--text-2xs)] px-2 py-1 rounded-[var(--radius-lg)] border border-border text-text-secondary hover:text-danger hover:border-danger-border transition-colors shrink-0"
+        className="text-[length:var(--text-2xs)] px-2 py-1 rounded-[var(--radius-lg)] bg-[var(--surface-inset)] text-text-secondary hover:text-danger hover:bg-danger-soft transition-colors shrink-0"
         onClick={() => onUnpair(device.id)}
       >
         {uiText("ui.DevicePanel.unpair")}</button>
@@ -65,7 +66,7 @@ function DiscoveredRow({ device, onPair }: { device: DiscoveredDevice; onPair: (
   useUiLocale();
   const [sending, setSending] = useState(false);
   return (
-    <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] border border-border bg-surface">
+    <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-lg)] em-panel">
       <span className="w-7 h-7 rounded-[var(--radius-lg)] bg-accent-soft text-accent flex items-center justify-center shrink-0">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
       </span>
@@ -167,7 +168,7 @@ export function DevicePanel({ open, onClose }: DevicePanelProps): JSX.Element | 
     <div className="no-drag fixed inset-0 z-dialog flex items-start justify-end bg-black/40" onMouseDown={onClose}>
       <div
         ref={ref}
-        className="em-glass w-[340px] h-full flex flex-col rounded-l-[var(--radius-lg)] shadow-2xl animate-[drawer-in_200ms_ease-out] overflow-hidden"
+        className="em-device-drawer em-glass w-[340px] h-full flex flex-col rounded-l-[var(--radius-lg)] shadow-2xl animate-[drawer-in_200ms_ease-out] overflow-hidden"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -178,7 +179,7 @@ export function DevicePanel({ open, onClose }: DevicePanelProps): JSX.Element | 
 
         <div className="flex-1 overflow-y-auto px-3 pt-1 pb-6 space-y-4 flex flex-col">
           {/* 本机信息 + 可被发现开关 */}
-          <div className="bg-surface rounded-[var(--radius-lg)] border border-border px-3.5 py-3 shrink-0">
+          <div className="rounded-[var(--radius-lg)] em-panel px-3.5 py-3 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-text-primary truncate">{self.name}</div>
@@ -211,14 +212,8 @@ export function DevicePanel({ open, onClose }: DevicePanelProps): JSX.Element | 
             )}
             <div className="flex items-center justify-between mt-3">
               <span className="text-xs text-text-secondary">{uiText("ui.DevicePanel.discoverable")}</span>
-              <button
-                type="button"
-                onClick={() => (pairMode ? stopPair() : startPair())}
-                className={`w-9 h-5 rounded-full transition-colors relative ${pairMode ? "bg-accent" : "bg-border"}`}
-                
-              >
-                <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${pairMode ? "left-4" : "left-0.5"}`} />
-              </button>
+              <Toggle ariaLabel={uiText("ui.DevicePanel.discoverable")} checked={pairMode}
+                onChange={enabled => enabled ? startPair() : stopPair()} />
             </div>
             {pairMode && pairCountdown !== null && (
               <div className="mt-2 text-[length:var(--text-2xs)] text-text-secondary">{uiText("ui.DevicePanel.broadcasting")}{pairCountdown}{uiText("ui.DevicePanel.sUntilAutomaticStop")}</div>
@@ -284,7 +279,7 @@ export function DevicePanel({ open, onClose }: DevicePanelProps): JSX.Element | 
             <div className="flex items-center justify-between mb-1.5 px-1">
               <span className="text-xs font-medium text-text-secondary">{uiText("ui.DevicePanel.transferIgnoreRules")}</span>
             </div>
-            <div className="bg-surface rounded-[var(--radius-lg)] border border-border py-2 space-y-2 flex flex-col flex-1 overflow-hidden">
+            <div className="rounded-[var(--radius-lg)] em-panel py-2 space-y-2 flex flex-col flex-1 overflow-hidden">
               {/* 输入框无边框、宽度与卡片同宽(去掉卡片横向内边距)——视觉上与卡片融为一体 */}
               <textarea
                 value={ignoreText}

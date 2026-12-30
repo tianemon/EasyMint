@@ -1,4 +1,5 @@
 import { workspacePaths } from "./workspace-paths";
+import { projectSourceExtension } from "./mibo-project-source";
 import {createMintPinTool} from "./mint-pin-tool";
 /**
  * Pi 单会话封装 — create/resume/prompt/steer/abort/dispose
@@ -326,6 +327,7 @@ async function buildSession(
     additionalThemePaths: packagePaths(installedPackages.themes),
     extensionFactories: [...mcpExtensions, ...(bindings?[bindings.extension]:[]), permissionExtension, ...(opts.mintBotWorker ? [opts.mintBotWorker.inbox] : []), {
       name: "easymint-project-visual", hidden: true, factory: pi => {
+        projectSourceExtension(pi);
         const withoutOldMemory = <T extends { role: string }>(messages: T[]) => messages.filter(message =>
           message.role !== "custom" || !("customType" in message) || message.customType !== "easymint_memory");
         // Only the position and revision belong in the Pi journal. Memory text

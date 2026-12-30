@@ -1,11 +1,5 @@
-// Keep the automatic blink and its wake-up window on the same clock.
-const period = 4620;
-const peak = 4500;
-const radius = 105;
-
-export function blinkAt(time:number) {
-  return Math.max(0,1-Math.abs(time%period-peak)/radius);
-}
+import {blinkAt,idleDelay} from "./idle";
+export {blinkAt} from "./idle";
 
 export function petFrames(reduced:MediaQueryList,active:(now:number)=>boolean,
   paint:(now:number)=>void, fps:()=>number) {
@@ -28,15 +22,16 @@ export function petFrames(reduced:MediaQueryList,active:(now:number)=>boolean,
     frame=undefined;
     if(disposed||document.hidden)return;
     const playing=active(now);
-    const blinking=!reduced.matches&&blinkAt(now)>0;
+    const sleep=idleDelay(now);
+    const accent=!reduced.matches&&sleep===0;
+    const rate=playing?fps():accent&&blinkAt(now)===0?20:30;
     // Coalesce pointer events too, but never skip the final settled pose.
-    if(now-last<1000/(playing?fps():30)-1){wake();return;}
+    if(now-last<1000/rate-1){wake();return;}
     paint(now);last=now;
     if(disposed||document.hidden)return;
-    if(playing||blinking){wake();return;}
+    if(playing||accent){wake();return;}
     if(!reduced.matches&&frame===undefined){
-      const wait=(period+peak-radius-now%period)%period;
-      alarm=window.setTimeout(wake,wait);
+      alarm=window.setTimeout(wake,Math.ceil(sleep));
     }
   }
   function refresh(){

@@ -1,7 +1,10 @@
 {
   "desktop": "worktree",
   "android": "v0.4.3",
-  "androidPaper": "921d6da6fa364a92b557c0e15fa3352cc6901230",
-  "androidPlugins": "ebb5255cdcd1224b44ba71796c23afac7a9b7d9c",
-  "androidHtml": "ebb5255cdcd1224b44ba71796c23afac7a9b7d9c"
+  "androidPortraits": "ccd6b615432fec1aa27ba0350c67a47a9aa33964",
+  "androidVoice": "ee6e042f314c9b4da23de079bde832320f34204c",
+  "androidPaper": "937b7958c01dc0bb7e3e37e8f10c0f6c81aa022f",
+  "androidPlugins": "8eea7ba1214b5d776a465d50a27d322687e6556c",
+  "androidHtml": "ebb5255cdcd1224b44ba71796c23afac7a9b7d9c",
+  "androidNetwork": "ee6e042f314c9b4da23de079bde832320f34204c"
 }

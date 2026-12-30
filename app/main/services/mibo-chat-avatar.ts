@@ -9,6 +9,7 @@ import type {Store} from "./store";
 const change=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("select"),selected:z.enum([...petAvatars,"custom"]),variant:z.literal("svg").optional()}),
   z.object({kind:z.literal("upload"),image:z.string().refine(isChatAvatarImage)}),
+  z.object({kind:z.literal("follow-variant"),variant:z.enum(["color","svg"])}),
   z.object({kind:z.literal("follow"),enabled:z.boolean()}),
 ]);
 export function registerMiBoChatAvatar(store:Pick<Store,"readMiBoChatAvatar"|"editMiBoChatAvatar">,renderer:string){

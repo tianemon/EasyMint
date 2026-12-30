@@ -1,5 +1,7 @@
 
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CircleQuestionMark, Monitor, ScanLine, MonitorSmartphone } from "lucide-react";
+import { ComposerPopover } from "../ui/ComposerPopover";
 import QRCode from "qrcode";
 import type { MiBoDeviceInfo, MiBoDeviceSettingsAction, MiBoDeviceSettingsResult } from "@shared/mibo-runtime";
 import { appText, uiText } from "../../lib/i18n";
@@ -8,6 +10,7 @@ import { Modal } from "../ui/Modal";
 import { Select } from "../Select";
 import { Toggle } from "../ui/Toggle";
 import { SettingsHelp } from "./SettingsHelp";
+import "./mibo-host-settings.css";
 import {MiBoHostPicker} from "./MiBoHostPicker";
 
 const platformNames = { darwin: "macOS", win32: "Windows", linux: "Linux" };
@@ -60,25 +63,78 @@ export function MiBoPairingForm({ onDone }: { onDone(): void }) {
   </form>;
 }
 
-function LocalNetworkAccess({ lan, busy, update }: {
+export function NetworkHelp() {
+  const [open,setOpen]=useState(false);
+  const anchor=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null);
+  const id=useId(), title=uiText("mintbot.network.title");
+  return <>
+    <button type="button" ref={anchor} className="mibo-network-help" aria-expanded={open}
+      aria-controls={open?id:undefined} aria-haspopup="dialog" onClick={()=>setOpen(!open)}>
+      <span>{title}</span><CircleQuestionMark size={16} strokeWidth={1.8} aria-hidden="true"/>
+    </button>
+    {open&&<ComposerPopover anchor={anchor} panel={panel} id={id} aria-label={title} className="mibo-network-popover"
+      onDismiss={reason=>{setOpen(false);if(reason==="escape")anchor.current?.focus();}}>
+      <p>{uiText("mintbot.network.setup")}</p>
+      <p>{uiText("mintbot.network.conditions")}</p>
+      <p>{uiText("mintbot.network.tech")}</p>
+    </ComposerPopover>}
+  </>;
+}
+function LocalNetworkAccess({ lan, busy, update,remote,instanceId }: {
+  remote?:DeviceConnection["remoteAccess"];instanceId?:string;
   lan: NonNullable<DeviceConnection["lan"]>; busy: boolean; update(action: MiBoDeviceSettingsAction): Promise<void>;
 }) {
   const [address, setAddress] = useState("");
+  const addressId=useId();
+  const choosingRemote=useRef(false);
+  const resetChoice=useCallback(()=>()=>{choosingRemote.current=false;},[]);
+  const pending=remote?.pendingDevices?.length;
+  function changeRemote(value:boolean){
+    if(!instanceId)return;
+    if(value && !remote?.enabled && !enabled && !chosen && lan.addresses.length>1){
+      choosingRemote.current=true;
+      document.getElementById(addressId)?.click();
+      return;
+    }
+    void update({action:"set-remote-access",instanceId,enabled:value,...(value && !enabled && chosen?{host:chosen}:{})});
+  }
   const enabled = !!lan.host && lan.addresses.includes(lan.host);
   const chosen = lan.addresses.includes(address) ? address : lan.addresses.length === 1 ? lan.addresses[0]! : "";
-  return <section className="mintbot-device-editor">
-    <h3>{uiText("mintbot.lanAccess")}</h3>
-    {!enabled && <p>{uiText(lan.host ? "mintbot.lanAddressChanged" : "mintbot.lanExplanation")}</p>}
-    <div className="mintbot-device-actions">
-      {!enabled && lan.addresses.length > 0 && <>
-        <Select value={chosen} options={lan.addresses.map(value => ({ value, label: value }))} disabled={busy}
-          aria-label={uiText("mintbot.lanAddress")} placeholder={uiText("mintbot.lanAddress")} onChange={setAddress} />
-        <button type="button" className="settings-action" disabled={busy || !chosen}
-          onClick={() => void update({ action: "set-lan", host: chosen })}>{uiText("mintbot.startLan")}</button>
-      </>}
-      {!enabled && !lan.addresses.length && <small>{uiText("mintbot.lanUnavailable")}</small>}
-      {lan.host && <button type="button" className="settings-action" disabled={busy}
-        onClick={() => void update({ action: "set-lan", host: null })}>{uiText("mintbot.stopLan")}</button>}
+  return <section className="mh-group">
+    <div className="mh-heading">{remote ? <NetworkHelp/> : uiText("mintbot.network.title")}</div>
+    <div className="mh-card">
+      <div className="mh-row">
+        <div className="mh-label">
+          <h3>{uiText("mintbot.lanAccess")}</h3>
+          {!enabled && (!remote || lan.host) && <p>{uiText(lan.host ? "mintbot.lanAddressChanged" : "mintbot.lanExplanation")}</p>}
+        </div>
+        <div className="mintbot-device-actions mh-lan">
+          {!enabled && lan.addresses.length > 0 && <>
+            <Select id={addressId} borderless value={chosen} options={lan.addresses.map(value => ({ value, label: value }))} disabled={busy}
+              aria-label={uiText("mintbot.lanAddress")} placeholder={uiText("mintbot.lanAddress")} registerDismiss={resetChoice}
+              onChange={host=>{
+                setAddress(host);
+                if(choosingRemote.current && instanceId)void update({action:"set-remote-access",instanceId,enabled:true,host});
+              }} />
+            {lan.host && <button type="button" className="settings-action" disabled={busy || !chosen}
+              onClick={() => void update({action:"set-lan",host:chosen})}>{uiText("mintbot.startLan")}</button>}
+          </>}
+          {!enabled && !lan.addresses.length && <small>{uiText("mintbot.lanUnavailable")}</small>}
+          <Toggle ariaLabel={uiText("mintbot.lanAccess")} checked={!!lan.host}
+            disabled={busy || (!lan.host && !chosen)}
+            onChange={on => void update({action:"set-lan",host:on ? chosen : null})} />
+        </div>
+      </div>
+      {remote && instanceId && <div className="mh-row">
+        <div className="mh-inline"><h3>{uiText("mintbot.network.remote")}</h3>
+        {remote.state!=="off" && <span role="status">{pending && ["ready","active","waiting"].includes(remote.state)
+          ? uiText("mintbot.network.pending",{count:pending}) : uiText("mintbot.network."+remote.state)}</span>}
+        {remote.state==="unavailable" && <button className="settings-action" type="button" disabled={busy}
+          onClick={()=>changeRemote(true)}>{uiText("mintbot.network.retry")}</button>}
+        </div>
+        <Toggle ariaLabel={uiText("mintbot.network.remote")} checked={remote.enabled} disabled={busy}
+          onChange={changeRemote}/>
+      </div>}
     </div>
   </section>;
 }
@@ -91,7 +147,7 @@ function LocalNetworkAccess({ lan, busy, update }: {
  * 之后才向主机要一次性邀请、并把邀请与证书指纹经已加密的通道回给手机。
  * 二维码因此保持在 29×29（与 App 配对短码同级），扫起来不费劲；授权点也明确落在人手上。
  */
-function MiBoMobilePairing() {
+function MiBoMobilePairing({disabled=false}:{disabled?:boolean}) {
   const [link, setLink] = useState<{ qr: string; host: string; hosts: string[]; port: number }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -116,7 +172,8 @@ function MiBoMobilePairing() {
   }
 
   return <>
-    <button type="button" className="settings-action" disabled={busy} onClick={() => void open()}>
+    <button type="button" className="settings-action inline-flex items-center gap-2" disabled={busy || disabled} onClick={() => void open()}>
+      <ScanLine size={16} aria-hidden="true" />
       {uiText("mintbot.connectMobile")}
     </button>
     {error && <p role="alert">{error}</p>}
@@ -142,8 +199,8 @@ function MiBoMobilePairing() {
   </>;
 }
 
-export function MiBoDeviceSettings({ reachable, section = "all",onGuidedChat,initialHostAdd,onHostAddOpened,onConfigureSsh }: {
-  reachable: boolean; section?: "all" | "host" | "devices"; onGuidedChat?:()=>void;
+export function MiBoDeviceSettings({ controls, reachable, section = "all",onGuidedChat,initialHostAdd,onHostAddOpened,onConfigureSsh }: {
+  controls?: ReactNode; reachable: boolean; section?: "all" | "host" | "devices"; onGuidedChat?:()=>void;
   initialHostAdd?:"ssh";onHostAddOpened?():void;onConfigureSsh?():void;
 }) {
   const api = window.electronAPI.mintBot;
@@ -192,18 +249,10 @@ export function MiBoDeviceSettings({ reachable, section = "all",onGuidedChat,ini
     toast(uiText("mintbot.deviceClaimCopied"));
   }
 
-  return <div className="mintbot-device-settings">
-    {section!=="devices"&&connection&&<>
-      <MiBoHostPicker connection={connection} hosts={host?.savedHosts??[]} busy={busy} selecting={pending==="select-host"} onGuidedChat={onGuidedChat}
-        initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} onConfigureSsh={onConfigureSsh}
-        onSelect={instanceId=>void update({action:"select-host",instanceId})}
-        renderPairing={finish=><MiBoPairingForm onDone={()=>{finish();setRevision(value=>value+1);}}/>}
-        localOptions={<>
-          {host?.lan && !connection.paused && connection.access?.manage !== false &&
-            <LocalNetworkAccess lan={host.lan} busy={busy} update={update} />}
-          {pending === "set-lan" && <p role="status">{uiText("mintbot.updatingLan")}</p>}
-        </>}/>
-      {connection.mode&&<div className="mintbot-device-actions border-t border-border pt-3">
+  return <div className="mintbot-device-settings mh-settings">
+    {!connection && controls && <div className="mh-card">{controls}</div>}
+    {section !== "devices" && connection && (
+      <MiBoHostPicker controls={controls} connectionActions={connection.mode&&<div className="mintbot-device-actions mh-actions">
         <button type="button" className="settings-action" disabled={busy}
           onClick={()=>void update({action:"set-paused",paused:connected&&!connection.paused})}>
           {uiText(connected&&!connection.paused?"mintbot.pauseConnection":"mintbot.startConnection")}
@@ -218,50 +267,77 @@ export function MiBoDeviceSettings({ reachable, section = "all",onGuidedChat,ini
             {uiText("mibo.guard.restart")}
           </button>}
       </div>}
-    </>}
+        connection={connection} hosts={host?.savedHosts??[]} busy={busy} selecting={pending==="select-host"} onGuidedChat={onGuidedChat}
+        initialHostAdd={initialHostAdd} onHostAddOpened={onHostAddOpened} onConfigureSsh={onConfigureSsh}
+        onSelect={instanceId=>void update({action:"select-host",instanceId})}
+        renderPairing={finish=><MiBoPairingForm onDone={()=>{finish();setRevision(value=>value+1);}}/>}
+        localOptions={<>
+          {host?.lan && !connection.paused && connection.access?.manage !== false &&
+            <LocalNetworkAccess lan={host.lan} busy={busy} update={update} remote={host.remoteAccess} instanceId={connection.instanceId} />}
+          {pending === "set-lan" && <p role="status">{uiText("mintbot.updatingLan")}</p>}
+        </>}/>
+    )}
     {error&&<p role="alert">{error}</p>}
-    {section !== "host" && <><section className="mintbot-device-editor">
-      <div className="mintbot-device-actions mintbot-device-header">
-        <h3 className="me-auto">{uiText("mintbot.deviceList")}</h3>
-        {manage && host?.canInvite && <>
-          <button type="button" className="settings-action" disabled={busy}
-            onClick={() => void update({ action: "invite" })}>{uiText("mintbot.addDevice")}</button>
-          <MiBoMobilePairing />
-          <SettingsHelp label={uiText("mintbot.pairingHelpLabel")}>
-            <p>{uiText("mintbot.pairingHelp")}</p>
-          </SettingsHelp>
-        </>}
-      </div>
-      {unclaimed && <div className="mintbot-device-editor">
-        <p>{uiText("mintbot.deviceOwnerMissing")}</p>
-        <div className="mintbot-device-actions">
-          <button type="button" className="settings-action" disabled={!local}
-            onClick={() => void copyClaim().catch(reason => setError(appText(String(reason))))}>{uiText("mintbot.copyDeviceClaim")}</button>
-          <button type="button" className="settings-action" onClick={() => setRevision(value => value + 1)}>{uiText("mintbot.refreshDevices")}</button>
+    {section !== "host" && <>
+      <section className="mh-group mh-devices">
+        <div className="mh-heading">{uiText("mintbot.deviceList")}
+          {manage && (host?.canInvite || host?.lan) &&
+            <SettingsHelp label={uiText("mintbot.pairingHelpLabel")}>
+              <p>{uiText(host.canInvite?"mintbot.pairingHelp":"mintbot.network.pairFirst")}</p>
+            </SettingsHelp>}
+        {manage && (host?.canInvite || host?.lan) && <div className="mintbot-device-actions mh-pair">
+            <MiBoMobilePairing disabled={!host.canInvite} />
+            {host.canInvite && <button type="button" className="settings-action" disabled={busy}
+              onClick={() => void update({ action: "invite" })}>{uiText("mintbot.addDevice")}</button>}
+        </div>}
         </div>
-      </div>}
-      {manage && host && !host.canInvite && !host.lan && <p role="status">{uiText("mintbot.inviteNeedsReachableHost")}</p>}
-      {!reachable && <p>{uiText("mintbot.resumeToRefreshDevices")}</p>}
-      <ul className="mintbot-device-list">{devices.map(device => <li key={device.id}>
-        <span>{device.label}{device.platform && ` · ${platformNames[device.platform]}`}{device.currentClient && ` · ${uiText("mintbot.currentClient")}`}</span>
-        {reachable && <small data-online={device.online}>{uiText(device.online ? "mintbot.deviceOnline" : "mintbot.deviceOffline")}</small>}
-        {device.currentClient && <button type="button" className="settings-action" disabled={busy}
-          onClick={() => void update({ action: "disconnect", deviceId: device.id })}>{uiText("mintbot.disconnectDevice")}</button>}
-      </li>)}</ul>
-    </section>
-    {(["manage-projects", "manage-device"] as const).map(action => {
-      const project = action === "manage-projects";
-      const label = uiText(project ? "mintbot.operateProject" : "mintbot.operateDevice");
-      return <div key={action} className="mintbot-device-actions mintbot-device-header">
-        <div className="min-w-0 flex-1">
-          <h3>{label}</h3>
-          <small>{uiText(project ? "mintbot.operateProjectDetail" : "mintbot.operateDeviceDetail")}</small>
+        <div className="mh-card">
+          {unclaimed && <div className="mintbot-device-editor">
+            <p>{uiText("mintbot.deviceOwnerMissing")}</p>
+            <div className="mintbot-device-actions">
+              <button type="button" className="settings-action" disabled={!local}
+                onClick={() => void copyClaim().catch(reason => setError(appText(String(reason))))}>{uiText("mintbot.copyDeviceClaim")}</button>
+              <button type="button" className="settings-action" onClick={() => setRevision(value => value + 1)}>{uiText("mintbot.refreshDevices")}</button>
+            </div>
+          </div>}
+          {manage && host && !host.canInvite && !host.lan && <p role="status">{uiText("mintbot.inviteNeedsReachableHost")}</p>}
+          {!reachable && <p>{uiText("mintbot.resumeToRefreshDevices")}</p>}
+          {!!devices.length && <ul className="mintbot-device-list">{devices.map(device => <li key={device.id}>
+            <div className="mh-device-name">
+              {device.platform ? <Monitor size={17} strokeWidth={1.7} aria-hidden="true"/> : <MonitorSmartphone size={17} strokeWidth={1.7} aria-hidden="true"/>}
+              <div><strong>{device.label}</strong>
+                {device.platform && device.label !== platformNames[device.platform] && <small>{platformNames[device.platform]}</small>}
+                {device.currentClient && <small>{uiText("mintbot.currentClient")}</small>}
+                {host?.remoteAccess?.pendingDevices?.includes(device.id) && <small>{uiText("mintbot.network.unsynced")}</small>}
+              </div>
+            </div>
+            {reachable && <small data-online={device.online}>{uiText(device.online ? "mintbot.deviceOnline" : "mintbot.deviceOffline")}</small>}
+            {device.currentClient && <button type="button" className="settings-action" disabled={busy}
+              onClick={() => void update({ action: "disconnect", deviceId: device.id })}>{uiText("mintbot.disconnectDevice")}</button>}
+          </li>)}</ul>}
         </div>
-        <Toggle ariaLabel={label} checked={!!(project ? local?.enabled : local?.commandsEnabled)}
-          disabled={busy || !local} onChange={enabled => {
-            if (local) void update({ action, instanceId:local.instanceId, deviceId:local.deviceId, enabled });
-          }} />
-      </div>;
-    })}</>}
+      </section>
+      <section className="mh-group">
+        <div className="mh-heading">{uiText("mintbot.localPermissions")}</div>
+        <div className="mh-card">
+          {(["manage-projects", "manage-device"] as const).map(action => {
+            const project = action === "manage-projects";
+            const label = uiText(project ? "mintbot.operateProject" : "mintbot.operateDevice");
+            return <div key={action} className="mh-row">
+              <div className="mintbot-device-actions min-w-0 flex-1">
+                <h3>{label}</h3>
+                <SettingsHelp label={uiText(project ? "mintbot.operateProjectHelp" : "mintbot.operateDeviceHelp")}>
+                  {uiText(project ? "mintbot.operateProjectDetail" : "mintbot.operateDeviceDetail")}
+                </SettingsHelp>
+              </div>
+              <Toggle ariaLabel={label} checked={!!(project ? local?.enabled : local?.commandsEnabled)}
+                disabled={busy || !local} onChange={enabled => {
+                  if (local) void update({ action, instanceId:local.instanceId, deviceId:local.deviceId, enabled });
+                }} />
+            </div>;
+          })}
+        </div>
+      </section>
+    </>}
   </div>;
 }

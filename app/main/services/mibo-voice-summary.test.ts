@@ -1,7 +1,7 @@
 import { expect,it,vi } from "vitest";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { summarizeVoiceCall } from "./mibo-voice-summary";
+import { summarizeVoiceCall, voicePreview } from "./mibo-voice-summary";
 const model=fauxProvider({provider:"mibo-summary-fixture",models:[{id:"test"}]}).getModel()!;
 it("summarizes with the configured provider without tools or a Pi turn",async()=>{
   const completeSimple=vi.fn(async()=>fauxAssistantMessage("双方确定周四交付。"));
@@ -23,6 +23,8 @@ it.each([["青岚","青岚"],["  ","MiBo"]])("carries the configured speaker %j 
   const note="讨论了 Live API，导出文件待核实。";
   faux.setResponses([context=>{
     expect(context.messages[0].content).toContain(`昵称为 ${JSON.stringify(expected)}`);
+    expect(context.messages[0].content).toContain("100 个字符");
+    expect(context.messages[0].content).toContain("第二人称");
     expect(context.messages[0].content).toContain("不把模型、服务商或语音渠道当作发言者");
     expect(context.messages.map(m=>m.role)).toEqual(["system","user"]);
     expect(context.messages[1]).toMatchObject({role:"user",content:[{role:"user",text:"Live API 的导出做好了吗？"},{role:"assistant",text:"我可以试试。"}].map(row=>JSON.stringify(row)).join("\n")});
@@ -88,10 +90,18 @@ it("keeps a connected silent call and excludes close-drain time from its duratio
   }finally{time.mockRestore();rmSync(temporary,{recursive:true,force:true});}
 });
 
-it("retains long transcript middle and end as well as the provider's full reply",async()=>{
+it("keeps the full transcript but stops the card at a complete sentence",async()=>{
   const text="头"+"原话".repeat(8000)+"中间决定"+"后续".repeat(8000)+"尾";
-  const output="完整纪要".repeat(1000)+"最后的决定";
+  const brief="你和 MiBo 聊了交付安排，定在周四。";
+  const output=brief+"详细过程".repeat(1000)+"最后的决定";
   const completeSimple=vi.fn(async()=>fauxAssistantMessage(output));
-  expect(await summarizeVoiceCall({completeSimple},model,[{id:"long",role:"user",start:0,end:100,text}],new AbortController().signal)).toBe(output);
+  expect(await summarizeVoiceCall({completeSimple},model,[{id:"long",role:"user",start:0,end:100,text}],new AbortController().signal)).toBe(brief);
   expect(completeSimple).toHaveBeenCalledWith(model,expect.objectContaining({messages:[expect.objectContaining({content:JSON.stringify({role:"user",text})})]}),expect.anything());
+});
+
+it("counts visible characters, including the ellipsis, without breaking emoji",()=>{
+  const full="字".repeat(98)+"👩‍💻好";
+  expect(voicePreview(full)).toBe(full);
+  expect(voicePreview(full+"呀")).toBe("字".repeat(98)+"👩‍💻…");
+  expect(voicePreview("  你和青岚聊了周末计划。\n决定去爬山。 ")).toBe("你和青岚聊了周末计划。 决定去爬山。");
 });

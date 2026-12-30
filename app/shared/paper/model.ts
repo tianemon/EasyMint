@@ -79,10 +79,13 @@ export interface Annotation extends Box {
 interface BaseDoc {
   title: string;
   trashed?: boolean;
+  /** Host-written deletion marker. Never accepted as an edit. */
+  purged?: true;
   pinned?: boolean;
 }
 export interface Note extends BaseDoc {
   kind: "note";
+  stationery?: "dots" | "grid" | "ruled" | AssetRef;
   body: RichNode;
   folder?: string;
   tags?: string[];
@@ -132,6 +135,8 @@ export function paperSection(doc: PaperDoc) {
   return doc.kind === "note" || doc.kind === "folder" ? "notes" : "journal";
 }
 export interface Manifest {
+  noteStationery?: boolean;
+  emptyTrash?: boolean;
   extensions?: Record<import("../mibo-features").FeatureId, boolean>;
   library: string;
   cursor: number;
@@ -187,7 +192,21 @@ export interface Job {
     timing: Timing;
   };
 }
+export type ScheduleSummary = {
+  id: string;
+  title: string;
+  revision: number;
+  state: "active" | "paused" | "ended";
+  kind: "reminder" | "agent";
+  nextAt: number | null;
+  schedule: Omit<Timing, "repeat"> & { repeat: Timing["repeat"] | "interval"; intervalMinutes?: number };
+};
+export type TrashEntry = { id: string; rev: number };
 export type PaperRequest =
+  | { action: "schedule-list" }
+  | { action: "schedule-reminder"; op: string; text: string; timing: Timing; generation: string }
+  | { action: "schedule-state"; id: string; rev: number; change: "pause" | "resume" | "end"; generation: string }
+  | { action: "empty-trash"; section: "notes" | "journal"; entries: TrashEntry[] }
   | {action:"library"; input:Record<string,unknown>}
   | {action:"ledger"; method:"query"|"add"|"update"|"void"|"restore"|"summary"; input:Record<string,unknown>; op:string}
   | { action: "hello" }
@@ -211,6 +230,13 @@ export function plain(node: RichNode): string {
   if (node.type === "image" || node.type === "attachment") return String(node.attrs?.name ?? "");
   const inline = ["paragraph", "heading", "codeBlock"].includes(node.type);
   return node.content?.map(plain).join(inline ? "" : "\n") ?? "";
+}
+
+// Folder, tags, stationery and empty editor scaffolding do not constitute a note.
+export function hasNoteContent(note: Note) {
+  const filled = (n: RichNode): boolean =>
+    n.type === "image" || n.type === "attachment" || !!n.text?.trim() || !!n.content?.some(filled);
+  return !!note.title.trim() || filled(note.body);
 }
 
 export function tasks(node: RichNode): { id: string; text: string; checked: boolean }[] {
@@ -271,6 +297,7 @@ export function assets(doc: PaperDoc): AssetRef[] {
         });
       }
     });
+  if (doc.kind === "note" && typeof doc.stationery === "object") files.set(doc.stationery.id, doc.stationery);
   if (doc.kind === "sheet") doc.layers.forEach(layer);
   if (doc.kind === "sticker") layer(doc.layer);
   return [...files.values()];

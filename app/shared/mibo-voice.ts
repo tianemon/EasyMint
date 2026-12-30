@@ -59,7 +59,7 @@ export interface MiBoCustomVoice { id:string;name:string }
 export const miBoOpenAiLiveModels = ["gpt-live-1.1", "gpt-live-1.2"] as const;
 export type MiBoOpenAiLiveModel = typeof miBoOpenAiLiveModels[number];
 export const miBoLiveModels = {openai:miBoOpenAiLiveModels[0],qwen:"qwen-audio-4.0-realtime-preview"} as const;
-export interface MiBoLiveProviderSettings {configured:boolean;voice:MiBoLiveVoice;workspaceId?:string}
+export interface MiBoLiveProviderSettings {configured:boolean;keyLength?:number;voice:MiBoLiveVoice;workspaceId?:string}
 export interface MiBoLiveSettings extends MiBoLiveProviderSettings {
   provider:MiBoLiveProvider;scope:"local"|"unavailable";instanceId?:string;
   model?:MiBoOpenAiLiveModel | typeof miBoLiveModels.qwen;

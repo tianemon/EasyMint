@@ -1,8 +1,8 @@
 /* The contents replace the current workspace; the project and its scroll/draft stay mounted. */
 .em-settings-workspace {
   --settings-rail: var(--em-workspace-rail, 300px);
-  --settings-main-fill: var(--workspace-chat-fill, var(--color-content));
-  --settings-rail-fill: var(--workspace-sidebar-fill, var(--color-sidebar));
+  --settings-main-fill: var(--surface-page);
+  --settings-rail-fill: var(--surface-panel);
   display: grid; position: relative; flex: 1 1 100%; width: 100%; height: 100%;
   grid-template-columns: var(--settings-rail) minmax(0,1fr); grid-template-rows: 32px minmax(0,1fr);
   min-width: 0; min-height: 0; overflow: hidden; color: var(--color-text-primary); background: var(--settings-main-fill);
@@ -25,14 +25,8 @@
 .em-settings-back, .em-settings-sidebar nav button { display: flex; align-items: center; min-height: 36px; padding: 6px var(--s3); gap: var(--s2); text-align: start; }
 .em-settings-back { align-self: start; gap: 3px; }
 .em-settings-scopes {
-  --settings-selected: var(--color-surface-elevated);
   display: flex; align-items: center; padding: 3px; gap: 2px; border-radius: var(--radius-lg);
   background: var(--field-idle);
-}
-[data-theme="dark"] .em-settings-scopes {
-  --settings-selected: #262626;
-  --settings-hover: var(--color-sidebar);
-  background: var(--color-content);
 }
 .em-settings-scopes button { flex: 1; min-width: 0; min-height: 30px; font-weight: 500; }
 .em-settings-sidebar nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overscroll-behavior: contain; }
@@ -61,7 +55,7 @@
   outline: none;
   box-shadow: none;
   &:disabled { opacity: 1; color: var(--color-text-muted); cursor: not-allowed; }
-  &:hover:where(:not(:disabled)) { background-color: var(--settings-hover); }
+  &:hover:where(:not(:disabled)) { background-color: var(--field-hover); }
   &:is(:focus, [aria-expanded="true"]):not(:disabled) { background-color: var(--settings-focus); outline: none; box-shadow: none; }
   &:active:not(:disabled) { background-color: var(--settings-pressed); }
 }

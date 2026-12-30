@@ -57,6 +57,7 @@ export interface MiBoChannelView {
   fields: MiBoChannelField[];
   values: Record<string, string>;
   configuredSecrets: string[];
+  secretLengths?: Record<string, number>;
   enabled: boolean;
   revision: number;
   /** 旧版协议兼容字段，仅回显已绑定本人的 ID 或空数组，不参与授权。 */

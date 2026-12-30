@@ -1,0 +1,84 @@
+.remote-project-card,
+.remote-project-card .remote-node {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.remote-project-card {
+  padding: 12px;
+  margin: 10px 0;
+  background: var(--surface-alt);
+  color: var(--text-primary);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.remote-project-card :is(header, .remote-item) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: start;
+}
+.remote-project-card :is(header, small) {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.remote-project-card :is(span, pre, small) {
+  white-space: pre-wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.remote-project-card :is(button, textarea) {
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  border: 0;
+  border-radius: 8px;
+  min-height: 42px;
+  padding: 9px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.remote-project-card header button {
+  background: transparent;
+  display: grid;
+  place-items: center;
+  width: 42px;
+}
+.remote-project-card button.remote-submit,
+.remote-project-card [aria-checked='true'] .remote-check {
+  background: var(--accent);
+  color: var(--text-inverse);
+}
+.remote-project-card button.remote-item {
+  justify-content: flex-start;
+}
+.remote-project-card .remote-item small {
+  margin-inline-start: auto;
+}
+.remote-project-card .remote-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+}
+.remote-project-card button:disabled {
+  opacity: 0.6;
+}
+.remote-project-card button:is(:hover, :focus-visible):enabled {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.remote-project-card textarea:focus-visible {
+  background: var(--content);
+  color: var(--text-primary);
+}
+.remote-project-card [role='alert'] {
+  color: var(--danger);
+}

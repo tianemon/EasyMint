@@ -9,6 +9,7 @@ export function chatAppearanceFixture(style) {
     chatAvatar:{get:async()=>avatar,onChange:fn=>watch(avatars,fn),edit:async change=>{
       if(change.kind==="upload")avatar={...avatar,selected:"custom",variant:undefined,custom:change.image};
       if(change.kind==="select")avatar={...avatar,selected:change.selected,variant:change.variant};
+      if(change.kind==="follow-variant")avatar={...avatar,followVariant:change.variant};
       if(change.kind==="follow")avatar={...avatar,followAppearance:change.enabled};
       return publish(avatars,avatar);
     }},

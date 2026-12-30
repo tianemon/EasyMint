@@ -25,9 +25,14 @@ export function flightPoint(f:Flight,ms:number) {
   }
   if(ms<releaseAt){
     const t=(ms-graspAt)/(releaseAt-graspAt);
-    return {...palmAt(grip,t),scale:.63,rotation:-8*Math.sin(t*Math.PI)};
+    const flex=Math.sin(t*Math.PI);
+    return {...palmAt(grip,t),scale:.63-.043*flex,rotation:-14*flex};
   }
   const p=Math.min(1,(ms-releaseAt)/(exitAt-releaseAt)),a=grip.at(-1)!;
-  return {x:a.x+(f.edge.x-a.x)*p,y:a.y+(f.edge.y-a.y)*p*(1.22-.22*p),
-    scale:.63-.42*p,rotation:175*p};
+  const dx=f.edge.x-a.x,dy=f.edge.y-a.y;
+  // Conservation of horizontal motion, with a slight drifting roll as the
+  // tile clears the fingers. Both endpoints remain exact on every display.
+  const drift=Math.sign(dx)*Math.min(34,Math.abs(dx)*.22,Math.abs(dy)*.076);
+  return {x:a.x+dx*p+drift*Math.sin(Math.PI*p),y:a.y+dy*p*(1.34-.34*p),
+    scale:.63-.42*p,rotation:132*p+19*Math.sin(Math.PI*p)};
 }

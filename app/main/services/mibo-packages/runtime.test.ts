@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PackageRuntime, type PackageAuthority } from "./runtime";
@@ -31,6 +31,27 @@ afterEach(async () => {
   await host.close();
   rmSync(home, { recursive: true, force: true });
 });
+it("keeps a tool-only plugin manageable without advertising a grid command", async () => {
+  const bundle = readFileSync("resources/prompts/mibo-skills/plugin-development/references/text-count.json", "utf8");
+  const built = await admin({ action: "import", bundle });
+  expect(built).toMatchObject({ featureCommands: [], tools: ["ext_text_count"] });
+  expect(await admin({ action: "test", digest: built.digest })).toMatchObject({ passed: 1 });
+  expect(await admin({ action: "install", digest: built.digest })).toMatchObject({ enabled: true, featureCommands: [] });
+  expect(host.store.directory().items.some(p => p.id === built.id)).toBe(false);
+  const group = host.groups({ defaultMode: "direct", search: true, code: true }).find(g => g.id === built.id);
+  expect(group?.tools[0]).toMatchObject({ name: "ext_text_count", enabled: true });
+  expect(group?.tools[0].effective).not.toBe("hidden");
+});
+
+it("can remove just the grid entry while keeping the page in contextual menus", async () => {
+  const first = await install(lists);
+  const placements = lists.manifest.placements.filter(p => p.slot !== "mibo.features");
+  const updated = await install({ ...lists, manifest: { ...lists.manifest, placements } }, first.revision);
+  expect(updated.placements.map(p => p.slot)).toEqual(["mibo.composer.actions", "mibo.message.actions"]);
+  expect(updated.enabled).toBe(true);
+  expect(updated.placements[0].view?.id).toBe("main");
+});
+
 it("builds TS and TSX without registering drafts, then installs, validates actions and reopens two independent plugins", async () => {
   const id = "list-kit";
   const draft = await admin({ action: "write", id, ...lists });
@@ -38,7 +59,8 @@ it("builds TS and TSX without registering drafts, then installs, validates actio
   const built = await admin({ action: "build", id, revision: draft.revision });
   expect(await admin({ action: "test", digest: built.digest })).toMatchObject({ passed: 1 });
   expect(host.store.all()).toEqual([]);
-  await admin({ action: "install", digest: built.digest });
+  expect(built.featureCommands).toEqual(["open"]);
+  expect(await admin({ action: "install", digest: built.digest })).toMatchObject({ featureCommands: ["open"] });
   const a = host.store.directory().items[0];
   const b = await install(units);
   expect(changed).toHaveBeenCalledTimes(2);

@@ -1,6 +1,6 @@
 import {usePackageHost, usePackageSlot, PluginIcon} from "../mibo-plugins/Host";
 import { useEffect, useId, useRef, useState } from "react";
-import { BookHeart, Ellipsis, FolderOpen, Wallet, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
+import { CalendarClock, BookHeart, Ellipsis, FolderOpen, Wallet, NotebookPen, SlidersHorizontal, ToggleLeft, ToggleRight, ArrowLeft } from "lucide-react";
 import { miBoFeatures, type FeatureId } from "@shared/mibo-features";
 import { uiText } from "../../lib/i18n";
 import { ComposerPopover } from "../ui/ComposerPopover";
@@ -9,7 +9,7 @@ const icons = { FolderOpen, Wallet, NotebookPen, BookHeart };
 
 export function MiBoMore({ active, onOpen, state, toggle }: {
   active: boolean;
-  onOpen: (which: FeatureId) => void;
+  onOpen: (which: FeatureId | "schedule") => void;
   state: Record<FeatureId, boolean>;
   toggle?: (id: FeatureId, enabled: boolean) => Promise<void>;
 }) {
@@ -20,8 +20,7 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
   const actions=usePackageSlot("mibo.features");
   const {rpc,directory,canManage}=usePackageHost();
   const packaged=directory?.items.filter(item=>item.builtin)??[];
-  const empty=!visible.length&&!actions.length;
-  const editing = managing || empty;
+  const editing = managing;
   async function change(run:()=>Promise<unknown>) {
     if (busy || !toggle) return;
     setBusy(true);
@@ -51,7 +50,6 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
         aria-haspopup="dialog"
         aria-controls={open ? id : undefined}
         onClick={(event) => {
-          if (!open && empty) manage(true);
           setOpen((value) => !value);
           if (event.detail === 0) requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());
         }}
@@ -98,11 +96,11 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
             </button>
           })}
           {editing && <small className="mibo-ext-help">{error || uiText(toggle ? "mibo.paper.effect" : "mibo.paper.manager")}</small>}
-          {!editing && visible.map(({ id: key, label, icon, tone }) => {
+          {!editing && visible.map(({ id: key, label, icon }) => {
             const Icon = icons[icon];
             return (
               <button
-                className="mibo-feature-tile" data-tone={tone} key={key}
+                className="mibo-feature-tile" key={key}
                 type="button"
                 onClick={() => {
                   setOpen(false);
@@ -114,13 +112,16 @@ export function MiBoMore({ active, onOpen, state, toggle }: {
               </button>
             );
           })}
+          {!editing && <button type="button" data-schedules="" className="mibo-feature-tile" onClick={()=>{setOpen(false);onOpen("schedule")}}>
+            <CalendarClock size={22} strokeWidth={1.75}/>{uiText("scheduledTasks.title")}
+          </button>}
           {!editing && actions.map(action=>
-            <button className="mibo-feature-tile" data-tone="accent" key={action.key} type="button"
+            <button className="mibo-feature-tile" key={action.key} type="button"
               onClick={()=>{setOpen(false);action.click()}}>
               <PluginIcon name={action.icon} size={22}/>{action.title}
             </button>
           )}
-          {!empty && toggle && (
+          {toggle && (
             <button className="mibo-ext-action" onClick={() => {
               manage(!managing);
               requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());

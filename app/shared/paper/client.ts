@@ -1,10 +1,13 @@
 import {
   assets,
+  hasNoteContent,
   paperSection,
   checkTask,
   reconcile,
   same,
   type AssetRef,
+  type Book,
+  type Sheet,
   type Commit,
   type Edit,
   type Feed,
@@ -24,6 +27,8 @@ interface Copy {
   modified: number;
   doc: PaperDoc;
   base?: Revision;
+  /** Local grouping only. Never sent as part of a document. */
+  recoveredFrom?: string;
   sending?: Edit;
   conflict?: Revision;
 }
@@ -56,10 +61,16 @@ export interface PaperItem {
 }
 interface DraftWrite {
   base: PaperDoc;
+  composing?: boolean;
+  // A published new note can be cleared while typing and then filled again.
+  // Retain its last durable contents until the editor actually closes.
+  cleared?: boolean;
   target: string;
   latest: NonNullable<PaperItem["draft"]>;
 }
 export interface PaperView {
+  noteStationery?: boolean;
+  emptyTrash?: boolean;
   extensions?: Manifest["extensions"];
   items: PaperItem[];
   ready: boolean;
@@ -71,8 +82,10 @@ export interface PaperView {
   refreshed: number;
 }
 export type Command =
+  | { type: "new-journal"; book: Book; pageId: string; sheet: Sheet }
   | { type: "edit"; id: string; doc: PaperDoc; from?: PaperDoc }
-  | { type: "draft"; id: string; doc: PaperDoc; from: PaperDoc }
+  | { type: "draft"; id: string; doc: PaperDoc; from: PaperDoc; composing?: boolean }
+  | { type: "checkpoint-note" | "finish-note"; id: string }
   | { type: "retry-draft"; id: string }
   | { type: "resolve"; id: string; choice: "mine" | "theirs" | "both"; expected: PaperDoc }
   | { type: "asset-add"; id: string; offset: number; data: string }
@@ -82,7 +95,7 @@ export type Command =
   | { type: "withdraw"; id: string }
   | {
       type: "remote";
-      query: Extract<PaperRequest, { action: "previous" | "jobs" | "cancel" | "plan" | "deliveries" | "import" | "ledger" | "library" }>;
+      query: Extract<PaperRequest, { action: "schedule-list" | "schedule-reminder" | "schedule-state" | "empty-trash" | "previous" | "jobs" | "cancel" | "plan" | "deliveries" | "import" | "ledger" | "library" }>;
     };
 export interface PaperPort {
   view: () => PaperView;
@@ -105,6 +118,9 @@ const empty = (): Library => ({ version: 0, cursor: 0, copies: {}, outbox: [], s
 function incoming(local: Copy | undefined, row: Revision): Copy {
   if (!local) return { id: row.id, modified: row.modified, doc: row.doc, base: row };
   if (row.rev <= (local.conflict?.rev ?? local.base?.rev ?? 0)) return local;
+  if (row.doc.purged) return dirty(local)
+    ? { ...local, conflict: row }
+    : { id: row.id, modified: row.modified, doc: row.doc, base: row };
   const merged = reconcile(local.base?.doc, local.doc, row.doc);
   if (!merged) return { ...local, conflict: row };
   return { id: row.id, modified: same(merged, row.doc) ? row.modified : local.modified, doc: merged, base: row };
@@ -125,6 +141,9 @@ export class PaperClient implements PaperPort {
   private inFlight = new Set<string>();
   private retry = 0;
   private drafts = new Map<string, DraftWrite>();
+  // Publishing a checkpoint does not end the original creation session. A new
+  // client starts with no sessions, so reopened notes never qualify for discard.
+  private newNotes = new Map<string, "local" | "shared">();
 
   constructor(
     private store: LocalPages,
@@ -150,9 +169,18 @@ export class PaperClient implements PaperPort {
     return this.state.manifest?.extensions?.[paperSection(doc)] !== false;
   }
   private publish() {
+    const copies = Object.values(this.state.copies);
+    // A failed first write has no durable row yet. Keep it available for retry.
+    for (const [id, draft] of this.drafts) {
+      if (draft.composing && draft.latest.error && !this.state.copies[id]) {
+        copies.push({ id, doc: draft.latest.doc, modified: Date.now() });
+      }
+    }
     this.snapshot = {
+      emptyTrash: this.state.manifest?.emptyTrash,
+      noteStationery: this.state.manifest?.noteStationery,
       extensions: this.state.manifest?.extensions,
-      items: Object.values(this.state.copies).filter(c => this.active(c.doc)).map((c) => ({
+      items: copies.filter(c => this.active(c.doc) && !c.doc.purged).map((c) => ({
         id: c.id,
         doc: c.doc,
         modified: c.modified,
@@ -215,23 +243,45 @@ export class PaperClient implements PaperPort {
   // Keep unsaved input with this pairing, not with a mounted editor. A failed
   // write is never the base for the next three-way merge. Run the completion
   // inside the local queue, before the next keystroke can acquire the replica.
-  private async edit(id: string, doc: PaperDoc, from?: PaperDoc, autosave = false) {
+  private async edit(id: string, doc: PaperDoc, from?: PaperDoc, autosave = false, composing = false) {
     const modified = Date.now();
     const attempt = { doc };
     const draft: DraftWrite | undefined =
-      autosave && from ? this.drafts.get(id) ?? { base: from, target: id, latest: attempt } : undefined;
+      autosave && from ? this.drafts.get(id) ?? { base: from, target: id, latest: attempt, composing } : undefined;
     if (draft) {
       draft.latest = attempt;
       this.drafts.set(id, draft);
       this.publish();
     }
     let writtenTo = id;
+    let deferClear = false;
     await this.change((state) => {
       const key = draft?.target ?? id;
       const base = draft?.base ?? from;
       const next = key === id ? doc : { ...doc, title: doc.title + " (副本)" };
       writtenTo = key;
       const old = state.copies[key];
+      if (draft?.composing && key === id && next.kind === "note" && base?.kind === "note") {
+        const unchanged = old && !old.conflict && !old.doc.trashed && same(base, old.doc)
+          && !state.outbox.some(q => q.page === id);
+        // A different window may have saved changes while the draft was blank.
+        if (draft.cleared && next.trashed && !unchanged) return;
+        if (!old && !hasNoteContent(base)) {
+          if (!hasNoteContent(next)) return;
+          state.copies[key] = { id, doc: next, modified };
+          return [key];
+        }
+        if (unchanged && !next.trashed && !hasNoteContent(next)) {
+          // A sent write may already exist on another device. Do not hard-delete
+          // it or lose its receipt. Keep blank input in the live editor only.
+          if (old.base || old.sending) {
+            deferClear = true;
+            return;
+          }
+          delete state.copies[key];
+          return [key];
+        }
+      }
       if (old && same(next, old.doc)) return;
       if (old && !base) throw new Error("这篇内容已经存在。");
       if (!old && base) throw new Error("找不到原稿。");
@@ -245,6 +295,8 @@ export class PaperClient implements PaperPort {
       return [writtenTo];
     }, draft && {
       saved: () => {
+        draft.cleared = deferClear;
+        if (deferClear) return;
         draft.target = writtenTo;
         draft.base = writtenTo === id ? doc : { ...doc, title: doc.title + " (副本)" };
         if (draft.latest === attempt) this.drafts.delete(id);
@@ -255,7 +307,7 @@ export class PaperClient implements PaperPort {
         this.publish();
       },
     });
-    this.requestSync();
+    if (this.newNotes.get(id) !== "local") this.requestSync();
   }
   refreshLocal() {
     this.local = this.local
@@ -317,6 +369,34 @@ export class PaperClient implements PaperPort {
     this.publish();
     return this.syncing;
   }
+  // A page may have been created offline, or copied while the deletion of
+  // its parent was still in transit. Never write back into the deleted book.
+  private recoverPage(state: Library, page: Copy, touched: string[]) {
+    const sheet = page.doc;
+    if (sheet.kind !== "sheet" || sheet.trashed || page.base || page.conflict) return;
+    const parent = state.copies[sheet.book];
+    if (!parent?.doc.purged && !parent?.conflict?.doc.purged) return;
+    let book = Object.values(state.copies).find(c => c.recoveredFrom === sheet.book &&
+      c.doc.kind === "book" && !c.doc.trashed && !c.conflict);
+    if (!book) {
+      const id = this.uuid();
+      book = { id, modified: Date.now(), recoveredFrom: sheet.book,
+        doc: {kind:"book", title:"恢复的手账", color:"#596f8f"} };
+      state.copies[id] = book;
+      touched.push(id);
+    }
+    state.copies[page.id] = { ...page, sending: undefined, doc: { ...sheet, book: book.id } };
+    touched.push(page.id);
+    this.retryAssets(state, sheet);
+  }
+
+  private retryAssets(state: Library, doc: PaperDoc) {
+    // Purging can invalidate a previous upload acknowledgement. The server
+    // checks the existing bytes on retry if another document kept the asset.
+    const ids = new Set(assets(doc).map(a => a.id));
+    if (ids.size) state.sentAssets = state.sentAssets.filter(id => !ids.has(id));
+  }
+
   private async exchange(rpc: PaperRPC) {
     await this.local;
     const hello = await this.call<Manifest>({ action: "hello" }, rpc);
@@ -325,7 +405,9 @@ export class PaperClient implements PaperPort {
       if (state.manifest && state.manifest.library !== hello.library)
         throw new Error("主机资料库已更换。本机原稿已保留，请重新核对配对。");
       if (state.cursor > hello.cursor) throw new Error("主机版本回退，本机修改已保留。");
-      if (state.manifest && state.generation === this.generation && same(state.manifest.extensions, hello.extensions))
+      if (state.manifest && state.generation === this.generation &&
+          state.manifest.emptyTrash === hello.emptyTrash &&
+          state.manifest.noteStationery === hello.noteStationery && same(state.manifest.extensions, hello.extensions))
         return;
       // Re-read the snapshot when a previously excluded collection reopens.
       const prior = state.manifest?.extensions;
@@ -338,7 +420,8 @@ export class PaperClient implements PaperPort {
     // A folder/book must arrive before its contents.
     const priority = (c: Copy) => (c.doc.kind === "folder" || c.doc.kind === "book" ? 0 : 1);
     const queue = Object.values(this.state.copies)
-      .filter((c) => this.active(c.doc) && !c.conflict && dirty(c))
+      .filter((c) => this.active(c.doc) && !c.conflict && this.newNotes.get(c.id) !== "local"
+        && !this.drafts.get(c.id)?.cleared && dirty(c))
       .sort((a, b) => priority(a) - priority(b));
     const errors: unknown[] = [];
     for (const item of queue) {
@@ -371,6 +454,18 @@ export class PaperClient implements PaperPort {
       });
       if (!page.more || this.state.cursor >= until) break;
     }
+    // Repair already stranded copies as well as newly received deletions.
+    if (Object.values(this.state.copies).some(c => !c.base && c.doc.kind === "sheet" && this.active(c.doc))) {
+      await this.change(state => {
+        const touched: string[] = [];
+        for (const c of Object.values(state.copies)) {
+          if (this.active(c.doc)) this.recoverPage(state, c, touched);
+        }
+        if (!touched.length) return;
+        this.runAgain = true;
+        return touched;
+      });
+    }
     for (const req of this.state.outbox) {
       const item = this.state.copies[req.page];
       if (!item || !this.active(item.doc) || item.conflict || dirty(item) || item.doc.trashed) continue;
@@ -385,7 +480,7 @@ export class PaperClient implements PaperPort {
   private async push(id: string, rpc: PaperRPC) {
     await this.change((state) => {
       const c = state.copies[id];
-      if (!c || c.conflict || !dirty(c) || c.sending) return;
+      if (!c || c.conflict || !dirty(c) || c.sending || this.drafts.get(id)?.cleared) return;
       state.copies[id] = { ...c, sending: { id, base: c.base?.rev ?? 0, op: this.uuid(), doc: c.doc } };
       return [id];
     });
@@ -454,15 +549,56 @@ export class PaperClient implements PaperPort {
   command = async <T = void>(cmd: Command): Promise<T> => {
     switch (cmd.type) {
       case "sync":
+        for (const id of this.newNotes.keys()) this.newNotes.set(id, "shared");
         await this.sync();
         break;
+      case "checkpoint-note":
+        if (this.newNotes.get(cmd.id) === "local") {
+          this.newNotes.set(cmd.id, "shared");
+          this.requestSync(0);
+        }
+        break;
+      case "finish-note": {
+        // Even a very quick Back can arrive before the last local edit
+        // (including clearing the page) has completed.
+        await this.local;
+        if (!this.newNotes.delete(cmd.id)) break;
+        const draft = this.drafts.get(cmd.id);
+        if (draft?.cleared && !draft.latest.error && draft.base.kind === "note"
+          && draft.latest.doc.kind === "note" && !hasNoteContent(draft.latest.doc)) {
+          await this.edit(cmd.id, { ...draft.base, trashed: true }, draft.base, true);
+        }
+        this.requestSync(0);
+        break;
+      }
+      case "new-journal": {
+        // One local save keeps an offline retry from leaving an empty book.
+        const { book, pageId, sheet } = cmd;
+        const id = sheet.book;
+        await this.change((state) => {
+          if (book.kind !== "book" || sheet.kind !== "sheet" || !id || !pageId || id === pageId)
+            throw new Error("无效的手账或首页。");
+          if (state.copies[id] || state.copies[pageId]) throw new Error("手账或首页已经存在。");
+          const modified = Date.now();
+          state.copies[id] = { id, doc: book, modified };
+          state.copies[pageId] = { id: pageId, doc: sheet, modified };
+          return [id, pageId];
+        });
+        this.requestSync();
+        break;
+      }
       case "edit":
+        await this.edit(cmd.id, cmd.doc, cmd.from);
+        break;
       case "draft":
-        await this.edit(cmd.id, cmd.doc, cmd.from, cmd.type === "draft");
+        if (cmd.composing && cmd.doc.kind === "note" && cmd.from.kind === "note" && !hasNoteContent(cmd.from)
+          && !this.state.copies[cmd.id] && !this.drafts.has(cmd.id) && !this.newNotes.has(cmd.id))
+          this.newNotes.set(cmd.id, "local");
+        await this.edit(cmd.id, cmd.doc, cmd.from, true, !!cmd.composing && this.newNotes.has(cmd.id));
         break;
       case "retry-draft": {
         const draft = this.drafts.get(cmd.id);
-        if (draft?.latest.error) await this.edit(cmd.id, draft.latest.doc, draft.base, true);
+        if (draft?.latest.error) await this.edit(cmd.id, draft.latest.doc, draft.base, true, draft.composing);
         break;
       }
       case "resolve":
@@ -470,6 +606,7 @@ export class PaperClient implements PaperPort {
           const c = state.copies[cmd.id];
           if (this.drafts.has(cmd.id) || !c?.conflict || !same(c.conflict.doc, cmd.expected)) throw new Error("版本已变化，请重新比较。");
           const touched = [cmd.id];
+          if (cmd.choice === "mine" && c.conflict.doc.purged) throw Error("原稿已永久删除，请另存副本。");
           if (cmd.choice === "both") {
             const id = this.uuid();
             state.copies[id] = {
@@ -477,7 +614,9 @@ export class PaperClient implements PaperPort {
               modified: Date.now(),
               doc: { ...c.doc, trashed: false, title: c.doc.title + " (副本)" },
             };
-            touched.push(id);
+            if (c.conflict.doc.purged) this.retryAssets(state, c.doc);
+            this.recoverPage(state, state.copies[id]!, touched);
+            if (!touched.includes(id)) touched.push(id);
           }
           const base = c.conflict;
           state.copies[c.id] = {
@@ -512,6 +651,7 @@ export class PaperClient implements PaperPort {
         return part.data as T;
       }
       case "submit":
+        this.newNotes.delete(cmd.request.page);
         await this.change((state) => {
           const item = state.copies[cmd.request.page];
           if (!item || item.conflict || item.doc.trashed || this.drafts.get(item.id)?.latest.error) throw new Error("请先确认要提交的版本。");

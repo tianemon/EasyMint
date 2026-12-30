@@ -177,15 +177,15 @@ export class MiBoChannelManager {
     const groupTraffic: MiBoGroupTraffic[] = [];
     return { instanceId: this.instanceId, platformChatDisplay:this.display && {...this.display}, groupDefaults, groupTraffic, channels: [...this.channels.values()].map(({ transport, config, runtime, unreadable }) => {
       const { id, name, description, fields } = transport;
-      const values: Record<string, string> = {}, configuredSecrets: string[] = [];
+      const values: Record<string, string> = {}, secretLengths: Record<string, number> = {};
       for (const field of fields) {
         const value = config.credentials[field.key];
         if (!value) continue;
-        if (field.secret) configuredSecrets.push(field.key);
+        if (field.secret) secretLengths[field.key] = value.length;
         else values[field.key] = value;
       }
       // Compatibility for older clients only. No guest identities are stored or accepted.
-      const item: MiBoChannelView = { id, name, description, fields, values, configuredSecrets, enabled: config.enabled,
+      const item: MiBoChannelView = { id, name, description, fields, values, configuredSecrets: Object.keys(secretLengths), secretLengths, enabled: config.enabled,
         revision: config.revision, allowedSenders: config.ownerSenderId?[config.ownerSenderId]:[], ownerSenderId: config.ownerSenderId ?? "",
         autoWake: config.autoWake !== false, ...runtime.activity,
         pairingSenderId: unreadable || id === "qq" ? undefined : runtime.pairingSender(),

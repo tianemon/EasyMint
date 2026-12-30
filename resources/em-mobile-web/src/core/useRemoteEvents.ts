@@ -379,7 +379,7 @@ export function useRemoteEvents(options: RemoteEventsOptions): void {
         }));
       } else if (type === 'user_message' && typeof data.text === 'string') {
         const details = object(data.details);
-        if (details.sourceDeviceId === deviceId) return;
+        if (details.sourceDeviceId === deviceId && details.cardSubmission !== true) return;
         const id = String(details.messageId ?? `user-${Date.now()}`);
         const attachments = eventProjectAttachments(details.attachments, data.images, data.imageCount);
         const createdAt = eventTimestamp(data, envelope.sentAt);

@@ -63,7 +63,7 @@ export function MintBotControls({ clearOnly = false }: { clearOnly?: boolean } =
   }
   const disabling = confirmation?.action === "disable";
   return <div className="space-y-2">
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={clearOnly ? "flex flex-wrap items-center gap-2" : "mh-row"}>
       {clearOnly ? <button ref={clearButton} type="button" disabled={busy} className="settings-action"
         onClick={() => confirm("clear",state)}>{uiText("mintbot.clearHistory")}</button> : <>
       <span className="text-sm font-medium">{DEFAULT_MINTBOT_NAME}</span>

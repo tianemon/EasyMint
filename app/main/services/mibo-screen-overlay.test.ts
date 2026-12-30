@@ -36,7 +36,7 @@ it("creates exactly one bounded click-through overlay and cancels on actor movem
   globalMocks.display.mockReturnValueOnce({bounds:{x:0,y:0,width:1200,height:900}});
   const closed=vi.fn();
   try{
-    showScreenPetEffect("file:///tmp/fake/index.html",actor as never,{kind:"fracture",origin:{x:.7,y:.75},delay:650},closed);
+    const session=showScreenPetEffect("file:///tmp/fake/index.html",actor as never,{kind:"fracture",origin:{x:.7,y:.75},delay:650},closed);
     await vi.advanceTimersByTimeAsync(0);
     expect(globalMocks.create).toHaveBeenCalledWith(expect.objectContaining({
       focusable:false,transparent:true,show:false,webPreferences:expect.objectContaining({sandbox:true,nodeIntegration:false}),
@@ -46,7 +46,13 @@ it("creates exactly one bounded click-through overlay and cancels on actor movem
     expect(overlay.webContents.send).toHaveBeenCalledExactlyOnceWith("mintbot:screen-effect",{
       kind:"fracture",origin:{x:940,y:730},start:Date.now()+650,
     });
+    expect(session.enqueue({kind:"tap",origin:{x:.39,y:.45},delay:106,radius:.045})).toBe(true);
+    expect(globalMocks.create).toHaveBeenCalledTimes(1);
+    expect(overlay.webContents.send).toHaveBeenLastCalledWith("mintbot:screen-effect",{
+      kind:"tap",origin:{x:878,y:670},radius:9,start:Date.now()+106,
+    });
     actor.emit("move");
+    expect(session.enqueue({kind:"tear",origin:{x:.5,y:.5},delay:0})).toBe(false);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(overlay.destroy).toHaveBeenCalledOnce();
     expect(closed).toHaveBeenCalledOnce();

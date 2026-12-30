@@ -293,6 +293,8 @@ function Demo(){
   window.addEventListener('message',forward);return ()=>window.removeEventListener('message',forward);
  },[]);
  if(reference==='chat-settings')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>聊天</strong></header><ChatTab/><ToastHost/></main>;
+ if(reference==='mibo-pet')return <main className="demo-web-settings em-flat-settings"><header className="demo-sample-header"><strong>MiBo · 桌面形象</strong></header><MiBoSettingsPageContent section="desktop" chooseStyle={false}/></main>;
+ if(reference==='mibo-network')return <main className="demo-web-settings em-flat-settings"><header className="demo-sample-header"><strong>主机与设备</strong></header><MiBoSettingsPageContent section="host" chooseStyle={false}/></main>;
  if(reference==='mibo-plugins')return <main className="demo-web-settings em-flat-settings"><header className="demo-sample-header"><strong>MiBo · 插件</strong></header><MiBoSettingsPageContent section="plugins" chooseStyle={false}/></main>;
  if(reference==='image-models')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>模型</strong></header><ProvidersTab/><ToastHost/></main>;
  if(reference==='app-icons')return <main className="demo-web-settings"><header className="demo-sample-header"><strong>界面设置</strong></header><AppearanceTab/><ToastHost/></main>;

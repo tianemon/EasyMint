@@ -527,6 +527,7 @@ const desktopApi = {
   voiceInput: {
     revealKey: () => ipcRenderer.invoke("settings:voice-input-reveal-key"),
     configured: () => ipcRenderer.invoke("settings:voice-input-configured"),
+    keyLength: () => ipcRenderer.invoke("settings:voice-input-key-length"),
     canReuseDeepSeekKey: () => ipcRenderer.invoke("settings:voice-input-can-reuse-deepseek-key"),
     useDeepSeekKey: () => ipcRenderer.invoke("settings:voice-input-use-deepseek-key"),
     saveKey: (key: string) => ipcRenderer.invoke("settings:voice-input-save-key", key),
@@ -672,7 +673,7 @@ const desktopApi = {
   mcp: {
     list: (projectPath?: string) => ipcRenderer.invoke("mcp:list", { projectPath }),
     toggle: (name: string, enabled: boolean) => ipcRenderer.invoke("mcp:toggle", { name, enabled }),
-    requiredKeys: () => ipcRenderer.invoke("mcp:requiredKeys") as Promise<Record<string, Record<string, string>>>,
+    requiredKeys: () => ipcRenderer.invoke("mcp:requiredKeys") as Promise<Record<string, Record<string, string | number>>>,
     // 配置管理：增删改 + 测试 + 状态 + 重试 + 项目级审批
     save: (name: string, cfg: McpServerConfig, scope?: "user" | "project" | "project-compat", projectPath?: string) =>
       ipcRenderer.invoke("mcp:save", { name, cfg, scope, projectPath }) as Promise<{ ok: boolean; error?: string; overwritten?: boolean }>,

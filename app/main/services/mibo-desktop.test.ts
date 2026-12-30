@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RemoteAccess } from "./mibo-remote/controller";
 import { createMiBoSetupTool, registerMiBoDesktop } from "./mibo-desktop";
 import { registerUnavailableMiBo } from "./mibo-desktop-settings";
 import { bindProjectDirectory } from "./project-directory";
@@ -288,13 +289,13 @@ it.each([true, false])("uses one local host when sharing is enabled (explicit pr
   f.spawn.mockImplementation((_command: string, args: string[]) => {
     const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough(), exitCode:null as number | null, signalCode:null });
     child.stdin.once("finish", () => { child.exitCode = 0; child.emit("close", 0); });
-    const url = args.includes("--cert") ? "https://192.168.1.20:47779" : "http://127.0.0.1:47779";
+    const url = args.includes("--cert") ? "https://192.168.1.20:47780" : "http://127.0.0.1:47779";
     queueMicrotask(() => child.stdout.write(JSON.stringify({ ...target, miboReady:true, url }) + "\n"));
     return child;
   });
   let configured = false;
   f.rpc.mockImplementation(async (url, route, _credential, request) => {
-    if (route === "/status") return { ...status, state:"needs-model", providerConfigured:configured, model:null,
+    if (route === "/status") return { ...status, access:{manage:true,projects:true}, state:"needs-model", providerConfigured:configured, model:null,
       hostRuntime:{ hosting:"easymint", listenScope:url.startsWith("https:") ? "network" : "loopback", platform:process.platform } };
     if (route === "/chat" && request.method === "copy-provider") {
       configured = true;
@@ -311,11 +312,19 @@ it.each([true, false])("uses one local host when sharing is enabled (explicit pr
     expect(configured).toBe(reuseProvider);
     expect(await controller.verify()).toMatchObject({ connection:{instanceId, state:expected}, service:{hostRuntime:{listenScope:"loopback"}} });
     await expect(callDeviceSettings({ action:"connection" })).resolves.toMatchObject({ canInvite:false, lan:{addresses:["192.168.1.20"]} });
-    await expect(callDeviceSettings({ action:"set-lan", host:"192.168.1.20" })).resolves.toEqual({ status:"done" });
+    if(process.platform==="darwin" && reuseProvider){
+      const enable=vi.spyOn(RemoteAccess.prototype,"set").mockResolvedValue();
+      try{
+        await expect(callDeviceSettings({action:"set-remote-access",instanceId,enabled:true,host:"192.168.1.99"})).rejects.toThrow();
+        expect(enable).not.toHaveBeenCalled();
+        await callDeviceSettings({action:"set-remote-access",instanceId,enabled:true});
+        expect(enable).toHaveBeenCalledExactlyOnceWith(instanceId,true);
+      }finally{enable.mockRestore();}
+    }else await expect(callDeviceSettings({ action:"set-lan", host:"192.168.1.20" })).resolves.toEqual({ status:"done" });
     await expect(callDeviceSettings({ action:"connection" })).resolves.toMatchObject({ canInvite:true, lan:{host:"192.168.1.20"} });
     await run({ action:"local" });
     expect(await controller.verify()).toMatchObject({ connection:{instanceId, state:expected}, service:{hostRuntime:{hosting:"easymint",listenScope:"network"}} });
-    expect(settings().target).toMatchObject({ mode:"local", lan:{ host:"192.168.1.20" } });
+    expect(settings().target).toMatchObject({ mode:"local", lan:{ host:"192.168.1.20", port:47780 } });
     expect(f.spawn).toHaveBeenCalledTimes(2);
     for (const [,args] of f.spawn.mock.calls) expect(args[args.indexOf("--version")+1]).toBe(release.version);
     await callDeviceSettings({ action:"set-paused", paused:true });
@@ -423,7 +432,7 @@ it("does not cut off an embedded supervisor's rollback startup or orderly shutdo
 it.each(["host startup", "status request"])("finishes a LAN change paused during %s", async phase => {
   writeFileSync(file(), JSON.stringify({ enabled: true }));
   f.localEntry = true;
-  const lanUrl = "https://192.168.1.20:47779";
+  const lanUrl = "https://192.168.1.20:47780";
   let finishLanStart: (() => void) | undefined;
   f.spawn.mockImplementation((_command: string, args: string[]) => {
     const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough(), exitCode:null as number | null, signalCode:null });
@@ -469,7 +478,7 @@ it("discards a pending LAN change when MiBo is turned off and on during host shu
   f.spawn.mockImplementation((_command: string, args: string[]) => {
     const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough(), exitCode:null as number | null, signalCode:null });
     const first = f.spawn.mock.calls.length === 1;
-    const url = args.includes("--cert") ? "https://192.168.1.20:47779" : "http://127.0.0.1:47779";
+    const url = args.includes("--cert") ? "https://192.168.1.20:47780" : "http://127.0.0.1:47779";
     child.stdin.once("finish", () => {
       const close = () => { child.exitCode = 0; child.emit("close", 0); };
       if (first) closePreviousHost = close;

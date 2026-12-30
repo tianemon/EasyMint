@@ -1,3 +1,4 @@
+import { miBoClientTls } from "./mibo-client-tls";
 import WebSocket from "ws";
 import {miBoBundleInstanceHeader,miBoUpdateEventsPath,miBoUpdateDeviceHeader,miBoHostUpdateEvent,type MiBoHostUpdateEvents,type MiBoHostUpdateEvent} from "../../shared/mibo-host-update";
 import type {MiBoConnection} from "../../shared/mibo-runtime";
@@ -45,7 +46,7 @@ export function watchDesktopMiBoRecovery(host:MiBoConnection,capability:MiBoHost
   function open(){
     if(stopped||!endpoint||!valid())return close();
     const ws=active=new WebSocket(endpoint,{
-      ca:host.certificate,followRedirects:false,handshakeTimeout:4_000,maxPayload:12_000,perMessageDeflate:false,
+      ...miBoClientTls(host.certificate),followRedirects:false,handshakeTimeout:4_000,maxPayload:12_000,perMessageDeflate:false,
       headers:{authorization:"Bearer "+host.credential,[miBoUpdateDeviceHeader]:host.deviceCredential,[miBoBundleInstanceHeader]:host.instanceId},
     });
     let epoch:string|undefined,sequence=-1;

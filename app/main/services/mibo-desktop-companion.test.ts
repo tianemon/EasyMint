@@ -348,9 +348,9 @@ describe("opt-in 3D desktop pet",()=>{
     expect(url.pathname).toBe("/companion-menu/drag-wheel.html");
     expect(url.searchParams.get("gesture")).toBe("0");
     await Promise.resolve();
-    const ids=["motion","face","props"].flatMap(group=>url.searchParams.getAll(group+"Item").map(s=>s.split(":")[0]));
-    expect(new Set(ids).size).toBe(22);
-    expect(ids).toEqual(expect.arrayContaining(["shy","joy","angry","peek","offer_rose","take_seat"]));
+    const ids=["motion","face","props","routines"].flatMap(group=>url.searchParams.getAll(group+"Item").map(s=>s.split(":")[0]));
+    expect(new Set(ids).size).toBe(26);
+    expect(ids).toEqual(expect.arrayContaining(["shy","joy","angry","peek","offer_rose","take_seat","cheer_on","goodnight","ponder","thank_you"]));
     navigate(first,"chair_in");navigate(first,"model");navigate(first,"offer_rose",false);
     expect(first.isDestroyed()).toBe(false);
     navigate(first,"offer_rose");

@@ -42,6 +42,10 @@ it("writes only local appearance, reads old settings as maid, and restores indep
     edit(event,{kind:"select",selected:"custom"});
     expect(new Store(dir).readMiBoChatAvatar()).toEqual({selected:"custom",custom:image,followAppearance:false});
     expect(JSON.parse(fs.readFileSync(file,"utf8"))).toMatchObject({appearance:{miboDesktopCompanion:{style:"energy",enabled:false}},unrelated:"untouched"});
+    edit(event,{kind:"follow",enabled:true});
+    edit(event,{kind:"follow-variant",variant:"svg"});
+    expect(new Store(dir).readMiBoChatAvatar()).toMatchObject({selected:"custom",custom:image,followVariant:"svg",followAppearance:true});
+    expect(()=>edit(event,{kind:"follow-variant",variant:"3d"})).toThrow();
     expect(outsider.send).not.toHaveBeenCalled();
     expect(sender.send).toHaveBeenLastCalledWith("mintbot:chat-avatar-changed",get(event));
   }finally{fs.rmSync(dir,{recursive:true,force:true});}

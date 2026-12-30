@@ -78,3 +78,18 @@ it("leaves damaged or linked registries untouched",async()=>{
   expect((await loadPetMount(base)).state).toBe("invalid");
   expect(readFileSync(unrelated,"utf8")).toBe("{}");
 });
+
+it("round-trips every showcase clip through the existing version 1 store and respects prop negotiation",async()=>{
+  const pack=JSON.parse(execFileSync(process.execPath,["scripts/mibo-pet-pack-example.mjs","--stage"],{encoding:"utf8"}));
+  const view=install(pack);
+  expect(view.active[0]!.clips).toHaveLength(8);
+  const mount=await loadPetMount(base);
+  const stage={avatar:"builder",persona:"professional",protocol:2,emotions:true,props:true,mount} as const;
+  for(const [clipId,steps] of mount.clips){
+    const raw={steps:[{action:"clip",clipId}]};
+    const response=await callPetMcp(stage,"mibo_perform",raw);
+    expect(JSON.parse(response).steps).toEqual(steps);
+    if(clipId==="stage_iron")await expect(callPetMcp({...stage,props:undefined},"mibo_perform",raw)).rejects.toThrow();
+  }
+  expect(mount.clips.size).toBe(8);
+});

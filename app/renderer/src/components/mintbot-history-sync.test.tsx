@@ -225,6 +225,41 @@ it("submits pasted and manually entered pairing through the same entry point", a
   }
 });
 
+it.each([false,true])("starts remote access after at most one address choice and shows pending phones (multiple addresses: %s)",async multiple=>{
+  const ip="192.168.1.20";
+  let shared=false;
+  const deviceSettings=vi.fn(async(input:{action:string})=>{
+    if(input.action==="connection")return {
+      connection:{state:"connected",mode:"local",instanceId,access:{manage:true}},
+      lan:{host:shared?ip:undefined,addresses:multiple?[ip,"10.0.0.4"]:[ip]},canInvite:shared,localProjects:{instanceId,deviceId,enabled:false},
+      remoteAccess:shared?{enabled:true,state:"ready",pendingDevices:["phone"]}:{enabled:false,state:"off"},
+    };
+    if(input.action==="set-remote-access")shared=true;
+    return {status:"done"};
+  });
+  Object.assign(window,{electronAPI:{mintBot:{deviceSettings,devices:async()=>[
+    {id:deviceId,label:"Mac",currentClient:true,online:true,access:{manage:true,projects:true}},
+    {id:"phone",label:"Android",online:false,access:{manage:true,projects:false}},
+  ]}}});
+  const element=document.body.appendChild(document.createElement("div"));
+  const root=createRoot(element);
+  try{
+    await act(async()=>root.render(createElement(MiBoDeviceSettings,{reachable:true})));
+    const remote = element.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${uiText("mintbot.network.remote")}"]`)!;
+    await act(async()=>remote.click());
+    if(multiple){
+      expect(shared).toBe(false);
+      const item=[...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(row=>row.textContent===ip);
+      await act(async()=>item!.click());
+    }
+    expect(deviceSettings).toHaveBeenCalledWith({action:"set-remote-access",enabled:true,instanceId,host:ip});
+    expect(element.textContent).toContain(uiText("mintbot.network.pending",{count:1}));
+    const rows=[...element.querySelectorAll(".mintbot-device-list li")];
+    expect(rows.find(row=>row.textContent?.includes("Android"))?.textContent).toContain(uiText("mintbot.network.unsynced"));
+    expect(rows.find(row=>row.textContent?.includes("Mac"))?.textContent).not.toContain(uiText("mintbot.network.unsynced"));
+  }finally{await act(async()=>root.unmount());element.remove();}
+});
+
 it("opens LAN access from device settings before offering a pairing invitation", async () => {
   const ip = "192.168.1.20";
   let shared = false;
@@ -247,12 +282,16 @@ it("opens LAN access from device settings before offering a pairing invitation",
   try {
     await act(async () => root.render(createElement(MiBoDeviceSettings, { reachable: true })));
     expect(button("mintbot.addDevice")).toBeUndefined();
-    await act(async () => button("mintbot.startLan")!.click());
+    const lan = () => element.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${uiText("mintbot.lanAccess")}"]`)!;
+    expect(lan().getAttribute("aria-checked")).toBe("false");
+    await act(async () => lan().click());
     expect(deviceSettings).toHaveBeenCalledWith({ action: "set-lan", host: ip });
+    expect(lan().getAttribute("aria-checked")).toBe("true");
     expect(element.textContent).toContain(`https://${ip}:47779`);
     expect(button("mintbot.addDevice")).toBeDefined();
-    await act(async () => button("mintbot.stopLan")!.click());
+    await act(async () => lan().click());
     expect(deviceSettings).toHaveBeenCalledWith({ action: "set-lan", host: null });
+    expect(lan().getAttribute("aria-checked")).toBe("false");
     expect(button("mintbot.addDevice")).toBeUndefined();
   } finally {
     await act(async () => root.unmount());
@@ -455,7 +494,7 @@ it("opens the local copy offline without querying or submitting to the host", as
     expect(settings.disabled).toBe(false);
     await act(async () => settings.click());
     const devices = [...ui.host.querySelectorAll<HTMLButtonElement>(".mintbot-settings-nav button")]
-      .find(button => button.textContent === uiText("mintbot.settingsSection.devices"));
+      .find(button => button.textContent === uiText("settings.workspace.host"));
     await act(async () => devices!.click());
     const toggle = ui.host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${uiText("mintbot.operateDevice")}"]`)!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -485,11 +524,11 @@ it("chooses an independent 2D portrait from a chat row, without changing the des
     expect(picker.querySelectorAll(".mintbot-appearance-grid button")).toHaveLength(12);
     expect(picker.querySelectorAll(".mintbot-line-portrait")).toHaveLength(6);
     expect([...picker.querySelectorAll<HTMLElement>(".mintbot-appearance-grid .mintbot-avatar:not(.mintbot-line-portrait)")]
-      .every(node=>node.style.backgroundImage.includes(`/${node.dataset.avatar==="maid"?"mibo":node.dataset.avatar}-idle.png`))).toBe(true);
+      .every(node=>node.style.backgroundImage.includes(`/chat/${node.dataset.avatar==="catgirl"?"cat":node.dataset.avatar}.png`))).toBe(true);
     expect(picker.querySelector("canvas")).toBeNull();
     await act(async()=>picker.querySelector<HTMLElement>('[data-avatar="builder"]')!.closest("button")!.click());
     expect(fixture.chatAvatar.edit).toHaveBeenCalledExactlyOnceWith({kind:"select",selected:"builder"});
-    expect(chatAvatar.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toContain("/builder-idle.png");
+    expect(chatAvatar.querySelector<HTMLElement>(".mintbot-avatar")?.style.backgroundImage).toContain("/chat/builder.png");
     const changeAvatar=[...ui.host.querySelectorAll<HTMLButtonElement>("button")]
       .find(button=>button.textContent===uiText("collaboration.changeAvatar"))!;
     await act(async()=>changeAvatar.click());

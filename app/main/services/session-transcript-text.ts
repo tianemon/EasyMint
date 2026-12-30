@@ -1,3 +1,4 @@
+import { miboSteerType } from "./mibo-project-source";
 import type { FileEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -55,6 +56,10 @@ export function journalTranscriptTurns(entries:readonly SessionEntry[], evidence
   const calls = new Set<string>();
   let firstUser=true;
   for(const entry of entries){
+    if (entry.type === "custom_message" && entry.customType === miboSteerType) {
+      ensure().messages.push({role:"user", text:messageText(entry.content)});
+      continue;
+    }
     if(entry.type!=="message")continue;
     const message=entry.message;
     if(message.role==="user"){

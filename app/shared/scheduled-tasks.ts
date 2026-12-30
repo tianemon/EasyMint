@@ -75,3 +75,8 @@ export interface ScheduledTaskApi {
   onChanged(listener: () => void): () => void;
   onNotice(listener: (notice: { title: string; body: string }) => void): () => void;
 }
+
+// Paired screens need neither workspace paths nor execution logs and instructions.
+export function scheduleSummary({id, title, revision, state, kind, nextAt, schedule}: ScheduledTask) {
+  return {id, title, revision, state, kind, nextAt, schedule};
+}

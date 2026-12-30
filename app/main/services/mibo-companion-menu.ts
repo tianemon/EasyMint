@@ -1,30 +1,13 @@
 import {BrowserWindow,screen,type Rectangle} from "electron";
-import {localPet,petProps,petRepertoire,sequence,type PetAvatar,type PetPersona,type PetPerformance} from "../../shared/mibo-pet";
+import {petRoutine,wheelGroups,type WheelChoice} from "../../shared/mibo-pet-choices";
+import type {PetAvatar,PetPersona,PetPerformance} from "../../shared/mibo-pet";
 import {t} from "./ui-language";
 
 const actions=["open","wheel","model","toggle","hide"] as const;
-// Expose complete performances only, never individual staging steps or arbitrary scores.
-export const wheelGroups={
-  motion:["greet","wave","high_five","offer_hand","nod","bow","tilt","peek"],
-  face:["joy","smile","shy","blink","surprise","angry","sulk","glance"],
-  props:[...petProps,"take_seat"],
-} as const;
+export {wheelGroups,type WheelChoice};
 const choices=Object.values(wheelGroups).flat();
-export type WheelChoice=typeof choices[number];
 export function wheelPerformance(id:WheelChoice,avatar:PetAvatar,persona:PetPersona):PetPerformance {
-  const touch=(part:"body"|"head"|"hand",index:number)=>localPet({part,persona,locale:t("mintbot.pet.locale")==="zh"?"zh":"en"},index,avatar);
-  switch(id){
-    case "take_seat":return touch("body",0);
-    case "greet":return touch("head",2);
-    case "offer_hand":return touch("hand",0);
-    case "wave":return touch("hand",1);
-    case "high_five":return sequence(...petRepertoire(avatar,persona).high_five);
-    case "peek":return {steps:[{action:"look_away",holdMs:300},{action:"glance",target:"left",holdMs:170},{action:"look_back",parallel:[{action:"smile"}]}]};
-    case "blink":return {steps:[{action:"blink",side:"left",durationMs:420,parallel:[{action:"smile"}]},{action:"tilt",durationMs:480}]};
-    case "glance":return {steps:[{action:"glance",target:"right",holdMs:180},{action:"glance",target:"left",holdMs:150}]};
-    case "smile":case "tilt":case "nod":case "bow":return {steps:[{action:id,holdMs:160,parallel:[{action:id==="smile"?"tilt":"smile",intensity:.65}]}]};
-    default:return sequence(id);
-  }
+  return petRoutine(id,avatar,persona,t("mintbot.pet.locale")==="zh"?"zh":"en");
 }
 
 export function showCompanionMenu(owner:BrowserWindow,renderer:string,checked:boolean,model:boolean,run:(action:typeof actions[number])=>void){

@@ -1,5 +1,5 @@
 import { SettingsSummary } from "./SettingsSummary";
-import { SecretInput } from "./SecretInput";
+import { KeyStorageHelp, SecretInput } from "./SecretInput";
 import { ChevronDown, ChevronRight, Plus, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
@@ -682,18 +682,18 @@ function ChannelSettings({ row, instanceId, busy, write, unavailable, target, de
       };
       return <div className="mintbot-setting-field" key={field.key}>
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor={inputId}>{field.label}
+          <div className="flex flex-wrap items-center gap-1"><label htmlFor={inputId}>{field.label}
             {field.required && !configured && <span className="ml-2 text-xs text-text-muted">{label("mandatory")}</span>}
             {configured && !clearing && <span className="ml-2 text-xs text-text-muted">{label("retained")}</span>}
             {!field.required && !configured && <span className="ml-2 text-xs text-text-muted">{label("optional")}</span>}
-          </label>
+          </label>{field.secret && <KeyStorageHelp name={field.label} host />}</div>
           {configured && <button type="button" data-tone={clearing ? "quiet" : "danger"} className={action} disabled={locked}
             onClick={() => change({ clearSecrets: clearing ? current.clearSecrets.filter(k => k !== field.key)
               : [...current.clearSecrets, field.key], values: { ...current.values, [field.key]: "" } })}>
             {label(clearing ? "undoClear" : "clearKey")}
           </button>}
         </div>
-        {field.secret ? <SecretInput {...fieldProps} configured={configured && !clearing}
+        {field.secret ? <SecretInput {...fieldProps} savedLength={row.secretLengths?.[field.key]} configured={configured && !clearing}
           aria-description={configured && !clearing ? uiText("mintbot.providerKeyReplacement") : undefined} />
           : <input {...fieldProps} type="text" autoComplete="off" />}
         {field.hint && !provider && <small>{field.hint}</small>}

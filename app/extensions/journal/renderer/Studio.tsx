@@ -13,10 +13,11 @@ import {
   Cat,
   LayoutTemplate,
 } from "lucide-react";
-import type { Layer, Sheet } from "@shared/paper/model";
+import type { Sheet } from "@shared/paper/model";
 import { Btn, Dialog, usePaper } from "../../../renderer/src/components/paper/common";
-import { Art } from "./Artwork";
-import { layouts, makeLayout, type Illustration } from "./layouts";
+import type { Illustration, Layout } from "./layouts";
+import { applyTemplate, classic, reusableTemplate } from "./templates";
+import { Scenes, TemplateGallery } from "./TemplateGallery";
 
 export function PageLayouts({
   sheet,
@@ -24,38 +25,40 @@ export function PageLayouts({
   close,
 }: {
   sheet: Sheet;
-  add: (layers: Layer[]) => void;
+  add: (page: Sheet) => void;
   close: () => void;
 }) {
-  const { words: w, appearance } = usePaper();
-  const [subject, choose] = useState<Illustration>("coast");
-  const examples = useMemo(
-    () =>
-      layouts.map((layout) => ({
-        layout,
-        layers: makeLayout(sheet, layout, subject, appearance.look, w),
-      })),
-    [sheet, subject, appearance.look, w],
-  );
+  const { words: w } = usePaper();
+  const original = useMemo(() => reusableTemplate(sheet, w), [sheet, w]);
+  const [subject, choose] = useState<Illustration>(original?.subject ?? "coast");
+  const [picked, pick] = useState<Layout>();
+  const selected = picked ?? original?.key;
   return (
     <Dialog title={w.life.layout} close={close} wide>
-      <div className="pp-stack">
-        <div className="life-tabs" role="group" aria-label={w.life.addIllustration}>
-          {(["coast", "citrus"] as const).map((k) => (
-            <button type="button" key={k} aria-pressed={subject === k} onClick={() => choose(k)}>
-              {w.life[k]}
-            </button>
-          ))}
-        </div>
-        <small>{w.life.layoutHint}</small>
-        <div className="journal-layout-options">
-          {examples.map(({ layout, layers }) => (
-            <button type="button" key={layout} aria-label={w.life[layout]} onClick={() => add(layers)}>
-              <Art sheet={{ ...sheet, layers }} />
-              <span>{w.life[layout]}</span>
-            </button>
-          ))}
-        </div>
+      <div className="pp-stack journal-layout-picker">
+        {sheet.layers.length > 0 && (
+          <div className="journal-keep">{original ? w.life.reflowHint : w.life.layoutHint}</div>
+        )}
+        <TemplateGallery
+          date={sheet.date}
+          subject={subject}
+          selected={selected}
+          choose={(key) => {
+            if (key === "blank") return;
+            if (classic(key) && !original?.photo) pick(key);
+            else add(applyTemplate(sheet, key, subject, w, original));
+          }}
+        />
+        {selected && classic(selected) && !original?.photo && (
+          <div className="journal-scene-choice">
+            <Scenes subject={subject} choose={choose} />
+            <Btn
+              primary
+              label={w.life.applyLayout}
+              onClick={() => add(applyTemplate(sheet, selected, subject, w, original))}
+            />
+          </div>
+        )}
       </div>
     </Dialog>
   );

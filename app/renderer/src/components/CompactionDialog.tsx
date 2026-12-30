@@ -115,7 +115,7 @@ export function CompactionDialog({
             {uiText("ui.CompactionDialog.noCompactAfterMintSNextResponse")}</button>
         </div>
         {/* 分隔线 + 输入指令区 */}
-        <div className="border-t border-border/60 my-3" />
+        <div className="my-3" />
         {/* 说清指令的效力边界：SDK 的摘要提示词要求固定段结构，指令只是追加在末尾的附加关注点
             （保留/强调某类信息），改不了结构——不写这句会有「我提了要求却没生效」的预期落差 */}
         <p className="text-[length:var(--text-11)] text-text-muted mb-2">
@@ -127,7 +127,7 @@ export function CompactionDialog({
             onKeyDown={(e) => { if (e.key === "Enter") onWithInstructions(instructions.trim()); }}
             placeholder={uiText("ui.CompactionDialog.eGRetainDatabaseSchemaChanges")}
             autoFocus
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-lg)] bg-surface-alt text-xs text-text-primary outline-none placeholder:text-text-muted"
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-lg)] em-input text-xs text-text-primary placeholder:text-text-muted"
           />
           <button
             type="button"

@@ -47,7 +47,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "about", label: "settings.about" },
 ];
 
-const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","personalization","desktop","glow","host","models","plugins","voice","connections","devices"];
+const MIBO_SECTIONS: MiBoSettingsSection[] = ["general","personalization","desktop","glow","host","models","plugins","voice","connections"];
 
 export function SettingsDialog({
   open, onClose, onRequestOpen, initialTab, projectPath, projectSessionId, environmentTarget,
@@ -76,7 +76,7 @@ export function SettingsDialog({
     if (!open) returnToMiBo.current = true;
     setScope("MiBo");
     setHostAddRoute(undefined);
-    if (section) setMiBoSection(section);
+    if (section) setMiBoSection(section==="devices"?"host":section);
     setConnection(connection);
     setChooseStyle(!!chooseStyle);
     onRequestOpen?.();

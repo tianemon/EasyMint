@@ -1,17 +1,11 @@
 import { useId, useRef } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Eye, EyeOff, Share2 } from "lucide-react";
 import { Btn, useBack, usePaper } from "../../../renderer/src/components/paper/common";
-import type { PaperLook } from "@shared/paper/appearance";
-import { Branch } from "./Branch";
 import { dayLabel, localDay, money, monthLabel, unit, type MonthReport } from "./month";
 
-const colors = {
-  classic: ["#287d71", "#d67943", "#5984b8", "#916bb5", "#c29c3b", "#ad6661"],
-  mono: ["#319786", "#f09051", "#5986ce", "#9974ba", "#d3ac3c", "#c67879"],
-  cream: ["#708e63", "#d87c51", "#b0838b", "#7296aa", "#e5ad43", "#8d754c"],
-  air: ["#5276e3", "#23aa9b", "#ef7e8b", "#a073d9", "#f59e4e", "#528aa9"],
-};
-export const categoryTint = (look: PaperLook, index: number) => colors[look][index % colors[look].length]!;
+export type ReportChart = "bars" | "lineChart" | "ring";
+const colors = ["#668ad2", "#de894f", "#539d89", "#9974ba", "#ce9d39", "#bf6575"];
+export const categoryTint = (index: number) => colors[index % colors.length]!;
 type Focus = "income" | "net" | "balance";
 type Props = {
   report: MonthReport;
@@ -86,14 +80,13 @@ function Ring({ report, hidden }: Pick<Props, "report" | "hidden">) {
                 fill="none"
                 pathLength="100"
                 strokeWidth="13"
-                stroke={categoryTint("cream", index)}
+                stroke={categoryTint(index)}
                 strokeDasharray={length - gap + " " + (100 - length + gap)}
                 strokeDashoffset={offset}
               />
             ) : null;
           })}
       </svg>
-      <Branch />
     </div>
   );
 }
@@ -133,15 +126,12 @@ function Categories({
   category,
   compact = false,
 }: Pick<Props, "report" | "hidden" | "category"> & { compact?: boolean }) {
-  const {
-    appearance: { look },
-    words: w,
-  } = usePaper();
+  const { words: w } = usePaper();
   return (
     <div className={compact ? "lg-legend" : "lg-cats"}>
       {report.categories.map(({ group, share, net }, i) => (
         <button type="button" className="lg-category" key={group} onClick={() => category(group)}>
-          <i style={{ backgroundColor: categoryTint(look, i) }} />
+          <i style={{ backgroundColor: categoryTint(i) }} />
           <span>{group || w.ledger.other}</span>
           {!compact && (
             <>
@@ -157,12 +147,9 @@ function Categories({
   );
 }
 
-export function LedgerSummary({ open, ...props }: Props & { open?: () => void }) {
+export function LedgerSummary({ open, chart = "bars", ...props }: Props & { open?: () => void; chart?: ReportChart }) {
   const { report, hidden, toggle, kind, focus } = props;
-  const {
-    appearance: { look },
-    words: w,
-  } = usePaper();
+  const { words: w } = usePaper();
   const { total } = report;
   const lang = document.documentElement.lang || "zh-CN";
   const time =
@@ -202,27 +189,27 @@ export function LedgerSummary({ open, ...props }: Props & { open?: () => void })
             ))}
           </div>
         </div>
-        {look === "cream" && <Ring report={report} hidden={hidden} />}
+        {chart === "ring" && <Ring report={report} hidden={hidden} />}
       </div>
-      {look === "mono" && (
-        <div className="lg-ratio" aria-hidden="true">
-          {!hidden &&
-            report.categories
-              .filter((c) => c.share > 0)
-              .map((c, i) => <i key={c.group} style={{ flex: c.share, backgroundColor: categoryTint(look, i) }} />)}
-        </div>
-      )}
-      {look === "cream" || look === "mono" ? (
+      {open && report.categories.some(c => c.share > 0) ? (
+        !hidden && <>
+          <div className="lg-ratio" aria-hidden="true">
+            {report.categories.map((c, i) => c.share > 0 &&
+              <i key={c.group} style={{ flex: c.share, backgroundColor: categoryTint(i) }} />)}
+          </div>
+          <Categories {...props} compact />
+        </>
+      ) : chart === "ring" ? (
         <Categories {...props} compact />
       ) : (
         <>
-          {look === "air" && (
+          {chart === "lineChart" && (
             <small className="lg-week-title">
               {weekLabel(w.life, report)}　{unit(total.currency)}
               {label(report.spent)}
             </small>
           )}
-          <Days {...props} curve={look === "air"} />
+          <Days {...props} curve={chart === "lineChart"} />
         </>
       )}
     </div>
@@ -246,11 +233,8 @@ export function Spending({ report, ...props }: Props) {
   );
 }
 
-export function Monthly({ close, share, ...props }: Props & { close: () => void; share: () => void }) {
-  const {
-    words: w,
-    appearance: { look },
-  } = usePaper();
+export function Monthly({ close, share, chart, chooseChart, ...props }: Props & { close: () => void; share: () => void; chart: ReportChart; chooseChart: (value: ReportChart) => void }) {
+  const { words: w } = usePaper();
   const { report, hidden } = props;
   const drag = useRef<{ pointer: number; start: number } | null>(null);
   const panel = useRef<HTMLElement>(null);
@@ -297,9 +281,16 @@ export function Monthly({ close, share, ...props }: Props & { close: () => void;
         <strong>{monthLabel(report.month, lang, true) + w.life.monthly}</strong>
         <Btn quiet label={w.life.reportImage} icon={Share2} onClick={share} disabled={hidden} />
       </div>
+      <div className="life-tabs lg-chart-options" role="group" aria-label={w.life.chart}>
+        {(["bars", "lineChart", "ring"] as const).map(key => (
+          <button key={key} type="button" aria-pressed={key === chart} onClick={() => chooseChart(key)}>
+            {w.life[key]}
+          </button>
+        ))}
+      </div>
       <div className="lg-scroll">
-        <LedgerSummary {...props} />
-        {(look === "cream" || look === "mono") && (
+        <LedgerSummary {...props} chart={chart} />
+        {(chart === "ring") && (
           <>
             <h3 className="lg-stat-title">
               {weekLabel(w.life, report)}

@@ -93,6 +93,7 @@ export function responses(scene, demo) {
         ]
       : [demo.prompt, demo.answer],
   );
+  if (scene === "updated") text[2].message.details = { source: "mintbot", messageId: "demo-forward" };
   const vals = {
     "scheduledTasks.reviews": [],
     "agent.readChatQueue": [],
@@ -186,6 +187,7 @@ export function responses(scene, demo) {
     "project.list": [project],
     "composerDrafts.read": "",
     "voiceInput.configured": true,
+    "voiceInput.keyLength": 21,
     "win.isMaximized": false,
     "provider.usage": {
       ok: true,

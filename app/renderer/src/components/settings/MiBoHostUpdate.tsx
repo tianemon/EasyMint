@@ -107,19 +107,25 @@ function HostUpdatePanel({offer}:{offer:HostUpdate}) {
     progress?.failedStep&&waiting?recovery??uiText(offer.detail):undefined,offer.error||error].filter((part):part is string=>!!part)
     .map(part=>part.trim().replace(/[。]+$/u,"").replace(/。/gu,"；").replace(/\.$/u,""))
     .join(" · ");
-  return <div className="mintbot-setting-field"><label>{uiText("mibo.update.heading")}</label>
-    <div>{offer.current}{(offer.target ?? offer.available) !== offer.current && (offer.target || offer.available) && " → "+(offer.target || offer.available)}</div>
-    {progress?.step&&<UpdateProgress progress={progress} failed={issue||!!progress.failedStep} animate={!!active}/>}
-    {reportingUnconfirmed===offer.current && !!reportingUnconfirmed && !progress?.step && !waiting
-      ? <small role="status" className="break-words">{uiText("mibo.update.reportingUnconfirmed")}</small>
-      : announcement&&<small role={issue||error?"alert":"status"} className="break-words">{announcement}</small>}
-    {progress?.triggeredBy&&<small className="break-words">{uiText("mibo.update.triggeredBy")} <bdi>{progress.triggeredBy}</bdi></small>}
-    {offer.available && offer.actionable && <button type="button" className="settings-action" disabled={busy}
-      onClick={async()=>{if(!offer.available || !offer.instanceId) return; setBusy(true);setError("");setReportingUnconfirmed(undefined);
-        try {
-          const result=await window.electronAPI.mintBot.deviceSettings({action:"update-host",instanceId:offer.instanceId,version:offer.available});
-          if("status" in result && result.status==="updated-reporting-unconfirmed")setReportingUnconfirmed(offer.available);
-        }
-        catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
-      }}>{uiText("mibo.update.apply")}</button>}</div>;
+  return <div className="mh-settings mh-version">
+    <div className="mh-card">
+      <div className="mh-row mintbot-setting-field">
+        <label>{uiText("mibo.update.heading")}</label>
+        <div className="mh-version-number">{offer.current}{(offer.target ?? offer.available) !== offer.current && (offer.target || offer.available) && " → "+(offer.target || offer.available)}</div>
+        {progress?.step&&<UpdateProgress progress={progress} failed={issue||!!progress.failedStep} animate={!!active}/>}
+        {reportingUnconfirmed===offer.current && !!reportingUnconfirmed && !progress?.step && !waiting
+          ? <small role="status" className="break-words">{uiText("mibo.update.reportingUnconfirmed")}</small>
+          : announcement&&<small role={issue||error?"alert":"status"} className="break-words">{announcement}</small>}
+        {progress?.triggeredBy&&<small className="break-words">{uiText("mibo.update.triggeredBy")} <bdi>{progress.triggeredBy}</bdi></small>}
+        {offer.available && offer.actionable && <button type="button" className="settings-action" disabled={busy}
+          onClick={async()=>{if(!offer.available || !offer.instanceId) return; setBusy(true);setError("");setReportingUnconfirmed(undefined);
+            try {
+              const result=await window.electronAPI.mintBot.deviceSettings({action:"update-host",instanceId:offer.instanceId,version:offer.available});
+              if("status" in result && result.status==="updated-reporting-unconfirmed")setReportingUnconfirmed(offer.available);
+            }
+            catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+          }}>{uiText("mibo.update.apply")}</button>}
+      </div>
+    </div>
+  </div>;
 }

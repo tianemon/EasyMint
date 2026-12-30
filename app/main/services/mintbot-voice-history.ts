@@ -1,3 +1,4 @@
+import { voicePreview } from "./mibo-voice-summary";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -186,7 +187,7 @@ export function voiceHistory(directory:string,generation:string) {
   }
   function calls(owner?:string) {
     return records().filter(call=>(!owner||call.owner===owner)&&(call.fragments.length||(call.completed&&call.mediaStarted!==undefined))).map(call=>{
-      const excerpts=(role:VoiceFragment["role"])=>call.fragments.filter(x=>x.role===role).sort((a,b)=>a.start-b.start||a.end-b.end).map(x=>x.text).join("").trim().slice(0,84);
+      const excerpts=(role:VoiceFragment["role"])=>voicePreview(call.fragments.filter(x=>x.role===role).sort((a,b)=>a.start-b.start||a.end-b.end).map(x=>x.text).join(""),48);
       return {id:call.id,started:call.mediaStarted??call.started,...(call.endedAt===undefined?{}:{endedAt:call.endedAt}),completed:call.completed,complete:call.complete??false,
         summary:call.summary??[excerpts("user"),excerpts("assistant")].filter(Boolean).join(" / "), generated:!!call.summary, count:call.fragments.length};
     }).sort((a,b)=>(b.endedAt??b.started)-(a.endedAt??a.started)).slice(0,100);

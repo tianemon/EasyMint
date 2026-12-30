@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { isToolEnabled, setMiBoWebSettingsRoot } from "./api-clients";
 import { Store } from "./store";
 import { exchangeMiBoInvitation, makeMiBoInvitation, MiBoLink, rpcRequest } from "./mibo-link";
-import { miBoWebSettings } from "./mibo-web-settings";
+import { localWebEnabled, miBoWebSettings } from "./mibo-web-settings";
 
 const rootPaths: string[] = [];
 afterEach(() => {
@@ -34,7 +34,7 @@ it("routes write-only credentials across paired personal clients without probing
     const view = await rpcRequest<ReturnType<typeof api.read>>(url, "/chat", owner.credential, read);
     expect(view).toMatchObject({ configured: { tavily: false }, provider: "tavily", fetchProvider: "tavily" });
     const next = { ...view, keys: { tavily: "fixture-key-use-on-host" } };
-    const { configured: _, ...draft } = next;
+    const { configured: _, keyLengths: _lengths, ...draft } = next;
     const change = { method: "save-host-web-settings", args: [draft] };
     await expect(rpcRequest(url, "/chat", other.credential, read)).resolves.toEqual(view);
     await expect(rpcRequest(url, "/chat", other.deviceCredential, change)).rejects.toThrow("配对");
@@ -42,7 +42,7 @@ it("routes write-only credentials across paired personal clients without probing
     expect(fetch).not.toHaveBeenCalled();
     const result = await rpcRequest(url, "/chat", other.credential, change);
     await expect(rpcRequest(url, "/chat", owner.credential, read)).resolves.toEqual(result);
-    expect(result).toMatchObject({ configured: { tavily: true } });
+    expect(result).toMatchObject({ configured: { tavily: true }, keyLengths: {tavily:"fixture-key-use-on-host".length} });
     expect(JSON.stringify(result)).not.toContain("fixture-key-use-on-host");
     expect(fetch).not.toHaveBeenCalled();
     expect(store.getWebAccessSettings().keys.tavily).toBe("fixture-key-use-on-host");
@@ -113,4 +113,14 @@ it("isolates a local host's runtime web credentials and routing from EasyMint",a
     expect(isToolEnabled("webFetch")).toBe(false);
     expect(store.getWebAccessSettings()).toMatchObject({provider:"tavily",keys:{tavily:"desktop-only",deepseek:""}});
   } finally {setMiBoWebSettingsRoot(undefined);}
+});
+
+
+it("distinguishes implicit local defaults from explicit web opt-outs", async () => {
+  const {defaultMiBoCapabilities} = await import("../../shared/mibo-runtime");
+  expect(localWebEnabled({})).toBe(true);
+  expect(localWebEnabled({schedule:false})).toBe(true);
+  expect(localWebEnabled({...defaultMiBoCapabilities,web:false,ledger:true})).toBe(true);
+  expect(localWebEnabled({...defaultMiBoCapabilities,web:false,webExplicit:true})).toBe(false);
+  expect(localWebEnabled({web:false})).toBe(false);
 });

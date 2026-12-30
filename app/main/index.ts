@@ -87,6 +87,7 @@ import { SessionCoordinator } from "./services/session-coordinator";
 import { RemoteCommandRouter } from "./services/remote-command-router";
 import { RemoteTerminalService } from "./services/remote-terminal-service";
 import type { SetupController } from "./services/mibo-desktop";
+import { scheduleSummary } from "../shared/scheduled-tasks";
 import { desktopScheduledTasks } from "./services/schedule/desktop";
 import type { ScheduledTasks } from "./services/schedule/service";
 import { mobileWebController, stopMobileWebService } from "./services/mobile-web-service";
@@ -264,9 +265,10 @@ export async function createWindow(hash?: string, isMain = false): Promise<Brows
     const coordinator = new SessionCoordinator(projectService, agentService);
     // MiBo 控制器在路由之后才装配（它要 import 一大批模块），所以这里只留一个惰性访问器。
     const commandRouter = new RemoteCommandRouter(coordinator, agentService, store, window, openProjectRemotely, () => miBoController,
-      async providerId => (await import("./services/desktop-account-usage")).getDesktopProviderUsage(store).query(providerId));
+      async providerId => (await import("./services/desktop-account-usage")).getDesktopProviderUsage(store).query(providerId),
+      () => scheduledTasks.list(undefined, "status").map(({task}) => scheduleSummary(task)));
     const remoteTerminalService = new RemoteTerminalService(
-      (deviceId, command) => commandRouter.handle(deviceId, command),
+      (deviceId, command, signal) => commandRouter.handle(deviceId, command, signal),
       { port: store.getSettings().mobileAppPort ?? 47_778 },
     );
     appEventBus.subscribe((event) => remoteTerminalService.forwardAppEvent(event));

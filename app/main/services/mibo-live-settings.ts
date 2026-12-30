@@ -90,8 +90,8 @@ export function miBoLiveCredentials(root:string,createBackend:(file:string)=>Bac
   }
   const toStatus=(config:Config,hostId?:string):MiBoLiveSettings=>{
     const profiles:Record<MiBoLiveProvider,MiBoLiveProviderSettings>={
-      openai:{configured:!!config.openai.apiKey,voice:openAiVoice(config.openai)??"default"},
-      qwen:{configured:!!config.qwen.apiKey&&!!config.qwen.workspaceId,voice:config.qwen.voice??"yunshu",
+      openai:{keyLength:config.openai.apiKey?.length ?? 0,configured:!!config.openai.apiKey,voice:openAiVoice(config.openai)??"default"},
+      qwen:{keyLength:config.qwen.apiKey?.length ?? 0,configured:!!config.qwen.apiKey&&!!config.qwen.workspaceId,voice:config.qwen.voice??"yunshu",
         ...(config.qwen.workspaceId&&{workspaceId:config.qwen.workspaceId})},
     };
     const model=config.provider==="openai"?config.openai.model??miBoLiveModels.openai:miBoLiveModels.qwen;

@@ -7,6 +7,7 @@ export interface ContextMenuItem {
   icon?: ReactNode;
   disabled?: boolean;
   separatorBefore?: boolean;
+  danger?: boolean;
   onClick: () => void;
 }
 
@@ -25,7 +26,7 @@ export function contextMenuPosition(x: number, y: number, width: number, height:
 }
 
 /** 轻量右键菜单：fixed 定位在鼠标处，点击外部/Escape/失焦关闭 */
-export function ContextMenu({ menu, onClose, keyboard = false, borderless = false, ownsEscape = false }: {
+export function ContextMenu({ menu, onClose, keyboard = false, borderless = true, ownsEscape = false }: {
   menu: ContextMenuData | null;
   onClose: (reason?: "escape" | "select") => void;
   keyboard?: boolean;
@@ -100,7 +101,8 @@ export function ContextMenu({ menu, onClose, keyboard = false, borderless = fals
           key={item.id ?? i}
           role={keyboard ? "menuitem" : undefined}
           aria-disabled={item.disabled || undefined}
-          className={`w-full flex items-center px-3 py-1.5 text-xs transition-colors text-left ${item.disabled ? "text-text-muted" : "text-text-primary hover:bg-surface-hover"} ${item.separatorBefore ? "border-t border-border" : ""}`}
+          data-danger={item.danger || undefined}
+          className={`w-full flex items-center px-3 py-1.5 text-xs transition-colors text-left ${item.disabled ? "text-text-muted" : item.danger ? "text-danger" : "text-text-primary"}`}
           onClick={() => { if (!item.disabled) { onClose("select"); item.onClick(); } }}
         >
           {item.icon && <span className="em-menu-icon" aria-hidden="true">{item.icon}</span>}{appText(item.label)}

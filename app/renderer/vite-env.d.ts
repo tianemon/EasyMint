@@ -509,7 +509,7 @@ interface ElectronAPI {
   mcp: {
     list: (projectPath?: string) => Promise<{ name: string; type: "stdio" | "http" | "sse"; command?: string; args?: string[]; url?: string; enabled: boolean; scope: "user" | "project" | "project-compat"; writable: boolean; pendingApproval?: boolean }[]>;
     toggle: (name: string, enabled: boolean) => Promise<void>;
-    requiredKeys: () => Promise<Record<string, Record<string, string>>>;
+    requiredKeys: () => Promise<Record<string, Record<string, string | number>>>;
     save: (name: string, cfg: McpServerCfg, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<{ ok: boolean; error?: string; overwritten?: boolean }>;
     delete: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<{ ok: boolean; error?: string }>;
     get: (name: string, scope?: "user" | "project" | "project-compat", projectPath?: string) => Promise<McpServerCfg | null>;

@@ -5,7 +5,7 @@ export const journal = {
   title: "手账",
   label: "mibo.paper.journal",
   icon: "BookHeart",
-  tone: "warning",
+  tone: "accent",
   surface: "paper",
   defaultEnabled: false,
 } as const;

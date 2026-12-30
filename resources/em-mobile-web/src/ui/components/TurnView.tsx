@@ -1,3 +1,4 @@
+import { ProjectCards } from './ProjectCards';
 import { GeneratedImages } from './GeneratedImages';
 import { useState } from 'react';
 import type { ProcessItem, TurnPiece, TurnView as TurnData } from '../../core/turns';
@@ -102,6 +103,7 @@ export function TurnView({ turn }: { turn: TurnData }): React.ReactElement {
         <TextPiece key={piece.key} piece={piece} active={turn.active} />
       ))}
 
+    <ProjectCards turn={turn} />
     <GeneratedImages turn={turn} />
       {conclusions.map((item) => <MarkdownView key={item.key} text={item.text} />)}
 

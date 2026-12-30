@@ -1,27 +1,20 @@
 import type { Layer, Sheet } from "@shared/paper/model";
-import type { PaperLook } from "@shared/paper/appearance";
 import { uid, type Words } from "../../../renderer/src/components/paper/common";
+import { artId } from "./template-labels";
+import { oval, shape } from "./illustrations";
 
-export const layouts = ["wide", "postcard", "pair"] as const;
+export const layouts = ["wide", "postcard", "pair", "essay"] as const;
 export type Layout = (typeof layouts)[number];
 export type Illustration = "coast" | "citrus";
 
-function shape(path: string, color: string): Layer {
-  return { id: uid(), kind: "path", x: 0, y: 0, w: 1000, h: 1000, color, weight: 0, path };
-}
-function oval(x: number, y: number, w: number, h: number, color: string): Layer {
-  return { id: uid(), kind: "ellipse", x, y, w, h, color, weight: 0 };
-}
-
-// Editable illustrations. All points are native journal coordinates. A theme
-// is sampled only when a new layout is added, never when a saved page opens.
-function landscape(look: PaperLook, aspect: number) {
+// Editable illustrations. All points are native journal coordinates. Palette and typography belong to the layout, never to the host UI.
+function landscape(layout: Layout, aspect: number) {
   const [sky, sun, far, mid, water, dark, white] = {
-    cream: ["#D5D5AC", "#EA8547", "#9EBAA7", "#608A79", "#66A397", "#1B534D", "#FFF8D9"],
-    air: ["#BDE7FA", "#FFC87B", "#7ABEE4", "#438CBE", "#4FBDC2", "#19587B", "#FFFFFF"],
-    mono: ["#BFD6CF", "#EE8857", "#75A2A1", "#477C81", "#197F84", "#123E45", "#F9F6DF"],
-    classic: ["#B5D6CF", "#E8663B", "#79A99E", "#4F8983", "#267C83", "#103F48", "#FFF2CD"],
-  }[look] as [string, string, string, string, string, string, string];
+    essay: ["#DBE3EA", "#EC8768", "#9DB0C5", "#697D91", "#829FB1", "#24384D", "#FCFCFC"],
+    wide: ["#BDE7FA", "#FFC87B", "#7ABEE4", "#438CBE", "#4FBDC2", "#19587B", "#FFFFFF"],
+    pair: ["#BFD6CF", "#EE8857", "#75A2A1", "#477C81", "#197F84", "#123E45", "#F9F6DF"],
+    postcard: ["#B5D6CF", "#E8663B", "#79A99E", "#4F8983", "#267C83", "#103F48", "#FFF2CD"],
+  }[layout] as [string, string, string, string, string, string, string];
   const radius = Math.min(100, 136 / aspect);
   const parts = [
     shape("M0 0H1000V1000H0Z", sky),
@@ -61,7 +54,7 @@ function landscape(look: PaperLook, aspect: number) {
       w: 1000,
       h: 1000,
       seed: 43,
-      alpha: look === "air" ? 0.03 : 0.12,
+      alpha: layout === "wide" ? 0.03 : 0.12,
       amount: 0.47,
       ink: dark,
     },
@@ -91,7 +84,7 @@ function oranges(aspect: number) {
   parts.push(shape("M475 240Q248 258 182 72Q354 26 475 240Z M618 352Q739 84 896 240Q806 425 618 352Z", "#3D714B"));
   return parts;
 }
-export function makeLayout(sheet: Sheet, layout: Layout, art: Illustration, look: PaperLook, words: Words): Layer[] {
+export function makeLayout(sheet: Sheet, layout: Layout, art: Illustration, _words: Words): Layer[] {
   const { width: w, height: h } = sheet;
   const scale = Math.min(w, h);
   const group = (x: number, y: number, width: number, height: number, angle: number, subject: Illustration): Layer => ({
@@ -103,8 +96,8 @@ export function makeLayout(sheet: Sheet, layout: Layout, art: Illustration, look
     h: height * h,
     angle,
     clip: true,
-    label: words.life[subject],
-    children: subject === "coast" ? landscape(look, (width * w) / (height * h)) : oranges((width * w) / (height * h)),
+    label: artId(subject),
+    children: subject === "coast" ? landscape(layout, (width * w) / (height * h)) : oranges((width * w) / (height * h)),
   });
   const bright =
     parseInt(sheet.color.slice(1, 3), 16) * 0.299 +
@@ -113,6 +106,18 @@ export function makeLayout(sheet: Sheet, layout: Layout, art: Illustration, look
     146;
   const ink = bright ? "#234047" : "#FFF2DD";
   const parts: Layer[] = [];
+  if (layout === "essay") {
+    // A quiet magazine spread with a small illustration and open writing space.
+    const sideBySide = w > h;
+    parts.push(group(sideBySide ? 0.54 : 0.08, sideBySide ? 0.10 : 0.22,
+      sideBySide ? 0.39 : 0.84, sideBySide ? 0.80 : 0.34, 0, art));
+    parts.push({ id: uid(), kind: "text", x: .08*w, y: .06*h, w: .40*w, h: .05*h,
+      text: sheet.date, ink, font: "mono", size: .023*scale });
+    if (sheet.title) parts.push({ id: uid(), kind: "text", x: .08*w, y: .115*h,
+      w: (sideBySide ? .4 : .84)*w, h: .09*h, text: sheet.title, ink, font: "serif",
+      size: Math.min(.061*scale, (sideBySide ? .38 : .82)*w / Array.from(sheet.title).length) });
+    return parts;
+  }
   if (layout === "wide") parts.push(group(0, 0.24, 1, 0.47, 0, art));
   if (layout === "postcard") {
     parts.push(group(0.06, 0.232, 0.88, 0.46, -2, art));
@@ -170,7 +175,7 @@ export function makeLayout(sheet: Sheet, layout: Layout, art: Illustration, look
       h: 0.106 * h,
       text: sheet.title,
       ink,
-      font: look === "air" ? "sans" : "serif",
+      font: layout === "wide" ? "sans" : "serif",
       size: Math.min(0.078 * scale, (0.8 * w) / Array.from(sheet.title).length),
     });
   return parts;

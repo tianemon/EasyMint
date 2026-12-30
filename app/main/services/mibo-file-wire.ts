@@ -1,3 +1,4 @@
+import { miBoClientTls } from "./mibo-client-tls";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pipeline } from "node:stream/promises";
@@ -9,7 +10,7 @@ import { parseMiBoAddress } from "./mibo-link";
 export async function uploadMiBoFile(connection:MiBoConnection, ticket:string, source:Readable, size:number, signal?:AbortSignal) {
   const url=new URL('/file-upload/'+encodeURIComponent(ticket),parseMiBoAddress(connection.url));
   const request=(url.protocol==='https:'?httpsRequest:httpRequest)(url,{
-    method:'PUT',ca:connection.certificate,signal,
+    method:'PUT',...miBoClientTls(connection.certificate),signal,
     headers:{authorization:'Bearer '+connection.deviceCredential,'content-type':'application/octet-stream','content-length':size},
   });
   const result=new Promise<void>((resolve,reject)=>{
@@ -36,7 +37,7 @@ export async function downloadMiBoFile(connection:MiBoConnection, file:{id:strin
   const url=new URL('/files/'+encodeURIComponent(file.id),parseMiBoAddress(connection.url));
   try {
     const response=await new Promise<import("node:http").IncomingMessage>((resolve,reject)=>{
-      const request=(url.protocol==='https:'?httpsRequest:httpRequest)(url,{ca:connection.certificate,headers:{authorization:'Bearer '+connection.credential}},res=>{
+      const request=(url.protocol==='https:'?httpsRequest:httpRequest)(url,{...miBoClientTls(connection.certificate),headers:{authorization:'Bearer '+connection.credential}},res=>{
         if(res.statusCode!==200){res.resume();reject(new Error('MiBo 文件下载失败（'+res.statusCode+'）。'));}else resolve(res);
       });
       request.on('error',reject);request.setTimeout(60_000,()=>request.destroy(new Error('文件下载超时。')));request.end();
