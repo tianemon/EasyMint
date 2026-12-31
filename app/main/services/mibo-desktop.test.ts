@@ -50,6 +50,7 @@ vi.mock("node:fs", async original => {
 });
 vi.mock("./mibo-lan", () => ({
   miBoLanAddresses: () => ["192.168.1.20"],
+  resolveMiBoLanHost: (saved: string) => saved.startsWith("192.168.1.") ? "192.168.1.20" : undefined,
   miBoLanTls: async () => ({ cert: "fixture.crt", key: "fixture.key", certificate: "fixture cert" }),
 }));
 
@@ -280,6 +281,29 @@ it("keeps the running embedded host and its LAN configuration when switching awa
   expect(f.spawn).toHaveBeenCalledTimes(1);
   expect(f.grantDialog).not.toHaveBeenCalled();
   expect(f.rpc.mock.calls.some(([,route])=>route==="/revoke")).toBe(false);
+});
+
+it.each([
+  ["192.168.1.12", "192.168.1.20"],
+  ["192.168.8.12", "127.0.0.1"],
+])("starts a local host after losing saved address %s", async (saved, current) => {
+  writeFileSync(file(), JSON.stringify({enabled:true, target:{mode:"local", lan:{host:saved,port:47779}}}));
+  f.localEntry = true;
+  f.rpc.mockResolvedValue(status);
+  f.spawn.mockImplementation((_command: string, args: string[]) => {
+    const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough(), exitCode:null as number | null, signalCode:null });
+    child.stdin.once("finish", () => { child.exitCode = 0; child.emit("close", 0); });
+    const url = (args.includes("--cert") ? "https://" : "http://") + current + ":47779";
+    queueMicrotask(() => child.stdout.write(JSON.stringify({ ...target, miboReady:true, url }) + "\n"));
+    return child;
+  });
+  const controller = startController();
+  await vi.waitFor(() => expect(controller.status().connection.state).toBe("connected"));
+  const args = f.spawn.mock.calls[0][1];
+  expect(args[args.indexOf("--host")+1]).toBe(current);
+  expect(args[args.indexOf("--port")+1]).toBe(current === "127.0.0.1" ? "0" : "47779");
+  expect(settings().target.lan).toEqual({host:current === "127.0.0.1" ? saved : current, port:47779});
+  await expect(controller.launchLocal({host:saved,port:47779})).rejects.toThrow("请选择");
 });
 
 it.each([true, false])("uses one local host when sharing is enabled (explicit provider import: %s)", async reuseProvider => {

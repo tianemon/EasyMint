@@ -8,10 +8,11 @@ const virtualAdapter = /(?:^utun\d|^tun\d|^tap\d|vpn|wireguard|wintun|tailscale|
 const physicalAdapterName = /^(?:en\d+|eth\d+|wlan\d+|wi-?fi|ethernet|以太网|有线连接|无线局域网)/i;
 
 /** Keep every private IPv4 as a fallback, but put likely physical adapters first. */
-export function orderedLanAddresses(interfaces: ReturnType<typeof os.networkInterfaces>): string[] {
+export function orderedLanAddresses(interfaces: ReturnType<typeof os.networkInterfaces>, excludeVirtual = false): string[] {
   const found: Array<{ address: string; rank: number; order: number }> = [];
   for (const [name, entries] of Object.entries(interfaces)) {
     const virtual = virtualAdapter.test(name);
+    if (excludeVirtual && virtual) continue;
     const physical = physicalAdapterName.test(name);
     for (const entry of entries ?? []) {
       if (entry.family !== "IPv4" || entry.internal) continue;

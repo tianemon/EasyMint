@@ -4,15 +4,34 @@ import { isIPv4 } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { orderedLanAddresses } from "./lan-addresses";
 import { atomicWrite } from "./native-config-storage";
 import { preparedWindowsRuntime } from "./windows-runtime";
 
 const run = promisify(execFile);
 
-export function miBoLanAddresses() {
-  return Object.values(os.networkInterfaces()).flatMap(rows => (rows ?? [])
-    .filter(row => row.family === "IPv4" && !row.internal && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/u.test(row.address))
-    .map(row => row.address));
+// Hide virtual adapters when a physical LAN is available. Respect an existing selection.
+export function miBoLanAddresses(selected?: string) {
+  const interfaces = os.networkInterfaces();
+  const physical = orderedLanAddresses(interfaces, true);
+  const home = physical.filter(address => address.startsWith("192.168."));
+  const choices = home.length ? home : physical.length ? physical : orderedLanAddresses(interfaces);
+  if (selected && !choices.includes(selected) && orderedLanAddresses(interfaces).includes(selected)) choices.push(selected);
+  return choices;
+}
+
+export function resolveMiBoLanHost(saved: string): string | undefined {
+  const interfaces = os.networkInterfaces();
+  if (orderedLanAddresses(interfaces).includes(saved)) return saved;
+  // Only follow an unambiguous DHCP change on the same subnet.
+  const old = saved.split(".").map(Number);
+  const rows = Object.values(interfaces).flatMap(entries => entries ?? []);
+  const matches = orderedLanAddresses(interfaces, true).filter(address => {
+    const mask = rows.find(row => row.address === address)?.netmask.split(".").map(Number);
+    return mask?.length === 4 && mask.some(Boolean) &&
+      address.split(".").every((part, i) => ((Number(part) ^ old[i]) & mask[i]) === 0);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export async function miBoLanTls(directory: string, address: string) {

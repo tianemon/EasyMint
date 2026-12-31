@@ -15,7 +15,7 @@ import { miBoDevice } from "./mibo-device";
 import {deviceReceipt,fullDeviceReceipt} from "./mibo-device-receipt";
 import { miBoDeviceGrants } from "./mibo-device-grants";
 import { MiBoHistoryCache } from "./mibo-history-cache";
-import { miBoLanTls } from "./mibo-lan";
+import { miBoLanAddresses, resolveMiBoLanHost, miBoLanTls } from "./mibo-lan";
 import { claimMiBoManagement, connectMiBoInvitation, makeMiBoInvitation, MiBoLink, miBoFingerprint, readPinnedMiBoCertificate, rpcRequest, watchMiBoEvents } from "./mibo-link";
 import { miBoModuleTools } from "./mibo-modules";
 import { ProjectService } from "./project-service";
@@ -570,3 +570,25 @@ it("serves only explicit private file snapshots with expiration and revocation",
   try{expect((await get(expiring)).status).toBe(404)}finally{clock.mockRestore()}
  }finally{await host.close();rmSync(root,{recursive:true,force:true})}
 })
+
+it("prefers the home LAN and follows DHCP only on an unambiguous subnet", () => {
+  const ip = (address: string) => ({ family: "IPv4", address, netmask: "255.255.255.0", internal: false } as os.NetworkInterfaceInfo);
+  const inventory = vi.spyOn(os, "networkInterfaces").mockReturnValue({
+    DriftVPN: [ip("10.0.0.1")], vEthernet: [ip("172.26.128.1")], Ethernet: [ip("192.168.5.6")],
+  });
+  try {
+    expect(miBoLanAddresses()).toEqual(["192.168.5.6"]);
+    expect(miBoLanAddresses("10.0.0.1")).toContain("10.0.0.1");
+    expect(resolveMiBoLanHost("192.168.5.2")).toBe("192.168.5.6");
+    expect(resolveMiBoLanHost("192.168.50.2")).toBeUndefined();
+    expect(resolveMiBoLanHost("10.0.0.2")).toBeUndefined();
+    inventory.mockReturnValue({ Ethernet: [ip("192.168.5.6")], WiFi: [ip("192.168.5.7")] });
+    expect(resolveMiBoLanHost("192.168.5.2")).toBeUndefined();
+    expect(resolveMiBoLanHost("192.168.5.7")).toBe("192.168.5.7");
+    inventory.mockReturnValue({ Ethernet: [ip("10.1.2.3")], vEthernet: [ip("192.168.4.1")] });
+    expect(miBoLanAddresses()).toEqual(["10.1.2.3"]);
+    inventory.mockReturnValue({});
+    expect(miBoLanAddresses()).toEqual([]);
+    expect(resolveMiBoLanHost("192.168.5.2")).toBeUndefined();
+  } finally { inventory.mockRestore(); }
+});

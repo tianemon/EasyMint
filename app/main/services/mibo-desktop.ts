@@ -27,7 +27,7 @@ import { mintBotProfileStore,parseMiBoAppearance } from "./mintbot-profile";
 import { defaultMiBoLanPort, miboConfigureInput, miboLanTarget, isMiBoRenderer, readMiBoDesktopSettings,
   saveMiBoDesktopSettings, type MiBoDesktopSettings, type MiBoLanTarget } from "./mibo-desktop-settings";
 import { connectMiBoInvitation, loopback, miboError, miBoFingerprint, parseMiBoAddress, rpcRequest, unlinkMiBoConnection, watchMiBoEvents } from "./mibo-link";
-import { miBoLanAddresses, miBoLanTls } from "./mibo-lan";
+import { miBoLanAddresses, miBoLanTls, resolveMiBoLanHost } from "./mibo-lan";
 import { RemoteAccess, hasRemote } from "./mibo-remote/controller";
 import { miBoDevice } from "./mibo-device";
 import { miBoLiveCredentials } from "./mibo-live-settings";
@@ -879,19 +879,22 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     if(!launching)localBootStatus="starting";
     launching ??= (async () => {
       const remote = remoteAccess && hasRemote(home);
-      const reachableLan = lan && miBoLanAddresses().includes(lan.host) ? lan : undefined;
-      if (lan && !reachableLan && !remote) throw new Error("请选择这台设备的局域网地址。");
+      const host = lan && resolveMiBoLanHost(lan.host);
+      const reachableLan = lan && host ? { ...lan, host } : undefined;
       const tls = reachableLan || remote ? await miBoLanTls(localRoot, reachableLan?.host ?? "127.0.0.1") : undefined;
       const next = await startLocal(stillRequested, reachableLan, tls);
       if (!stillRequested() || next !== localHost) throw new Error("MiBo 的本机主机启动已取消。");
       const raw = await rpcRequest(next.url, "/status", next.credential, undefined, next.certificate);
       if (!stillRequested() || next !== localHost) throw new Error("MiBo 的本机主机启动已取消。");
       const status = checkedHostStatus(next, raw);
+      // Keep the saved preference while offline. Commit a replacement only after /status succeeds.
+      const updated = reachableLan && reachableLan.host !== lan?.host && new URL(next.url).hostname === reachableLan.host;
+      const preference = updated ? reachableLan : lan;
       if (target?.mode === "local" && configuration.paused) {
-        if (persist) save({ ...configuration, target: { mode: "local", lan } });
+        if (persist || updated) save({ ...configuration, target: { mode: "local", lan: preference } });
         state = disconnectedLink(configuration, next);
         announce();
-      } else attachClient(next, status, "local", persist, lan);
+      } else attachClient(next, status, "local", persist || !!updated, preference);
       return next.instanceId;
     })().catch(error => {
       if (stillRequested()){
@@ -939,7 +942,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
   function canInviteDevice() {
     if (!connection || state.state === "offline" || loopback(new URL(connection.url).hostname)) return false;
     const target = configuration.target;
-    return target?.mode !== "local" || !!target.lan && miBoLanAddresses().includes(target.lan.host);
+    return target?.mode !== "local" || !!target.lan && miBoLanAddresses(target.lan.host).includes(target.lan.host);
   }
   /** 向主机要一份一次性邀请（10 分钟、单次消费）。剪贴板与手机配对共用这一份。 */
   async function requestPairing(instanceId?: string): Promise<MiBoMobilePairing> {
@@ -1598,7 +1601,7 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
         const localProjects = identity && grant && { instanceId: identity.instanceId, deviceId: identity.deviceId,
           enabled: grant.read(), commandsEnabled: grant.commands(), filesEnabled: grant.readFiles(), fileFolders:grant.fileFolders(), writeDocuments: !!grant.documentGrant() };
         return { connection: shownLink(), hostUpdate: hostUpdate(), canInvite: canInviteDevice(), localProjects, savedHosts:savedHosts(), ...(canRestartGuard()?{canRestartGuard:true as const}:{}), ...(target?.mode === "local"
-          ? { lan: { host: target.lan?.host, addresses: [...new Set(miBoLanAddresses())] }, remoteAccess:remoteAccess?.snapshot } : {}) };
+          ? { lan: { host: target.lan?.host, addresses: miBoLanAddresses(target.lan?.host) }, remoteAccess:remoteAccess?.snapshot } : {}) };
       }
       case "select-host": {
         if(input.instanceId)return selectRemote(input.instanceId,senderWindow(event));
@@ -1766,9 +1769,10 @@ export function registerMiBoDesktop(store: Store, projects: ProjectService, agen
     const target = configuration.target;
     const savedLan = target?.mode === "local" ? target.lan : hostStore.withTarget(target).local?.lan;
     const lan = requestedLan === undefined ? savedLan : requestedLan ?? undefined;
-    if (lan && !miBoLanAddresses().includes(lan.host)) throw new Error("请选择这台设备的局域网地址。");
+    if (requestedLan && !miBoLanAddresses(requestedLan.host).includes(requestedLan.host)) throw new Error("请选择这台设备的局域网地址。");
     if ((connection || configuration.paused) && localHost && target?.mode === "local" &&
-      target.lan?.host === lan?.host && target.lan?.port === lan?.port) return localHost.instanceId;
+      target.lan?.host === lan?.host && target.lan?.port === lan?.port &&
+      (!lan || new URL(localHost.url).hostname === (resolveMiBoLanHost(lan.host) ?? "127.0.0.1"))) return localHost.instanceId;
     if(local&&target?.mode!=="local"&&(savedLan?.host!==lan?.host||savedLan?.port!==lan?.port))
       throw new Error("请先切回本机 MiBo，再修改它的局域网接入设置。");
     if(target?.mode==="local"){
